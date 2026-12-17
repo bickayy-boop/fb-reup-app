@@ -205,13 +205,15 @@ export function HomeScreen() {
       const raw = await extractFacebookPostViaHttp(normalizedUrl, settings);
       const hasAnyData =
         raw.caption.trim().length > 0 || raw.imageUrls.length > 0;
+      const captionLooksTruncated = /\.\.\.$|…$/.test(raw.caption.trim());
 
-      if (!hasAnyData && settings.extractionMode === 'auto') {
+      if ((!hasAnyData || captionLooksTruncated) && settings.extractionMode === 'auto') {
         setIsExtracting(false);
         setStatus({
           kind: 'warning',
-          message:
-            'Link bị Facebook chặn lấy nhanh → Chuyển sang trình duyệt nhúng...',
+          message: !hasAnyData
+            ? 'Link bị Facebook chặn lấy nhanh → Đang mở trình duyệt nhúng để lấy đầy đủ...'
+            : 'Nội dung bị rút gọn → Đang mở trình duyệt nhúng lấy trọn bài viết...',
         });
         setWebViewModal({
           visible: true,
@@ -529,7 +531,14 @@ export function HomeScreen() {
         visible={showFbComposer}
         caption={buildFinalCaption(caption, url, settings.includeSourceLink)}
         images={images}
+        autoSubmit={settings.fbAutoSubmitPost}
         onClose={() => setShowFbComposer(false)}
+        onPostSubmitted={() => {
+          setStatus({
+            kind: 'success',
+            message: `Đã tự động đăng bài viết kèm ${images.length} ảnh lên Facebook!`,
+          });
+        }}
         onFallbackToNativeApp={() => {
           void dispatchNativeShare('facebook');
         }}

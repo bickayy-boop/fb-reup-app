@@ -6,28 +6,33 @@ export interface EncodedImagePayload {
   base64: string;
 }
 
+export interface FbAutoComposeOptions {
+  autoSubmit: boolean;
+}
+
 /**
  * Generates an injected JavaScript payload for m.facebook.com inside WKWebView / Chromium WebView.
  *
- * State machine executed inside Facebook Mobile Web:
- * 1. Detect login page -> notify RN so the user logs in once (session persists via sharedCookiesEnabled).
- * 2. If on feed/home without open composer -> locate & click "Bạn đang nghĩ gì?" / "What's on your mind?" /
- *    "Tạo bài viết" trigger to open the composer modal automatically.
- * 3. Inside composer:
- *    - Fill caption into <textarea> or contenteditable [role="textbox"] using native setter + InputEvent
- *      so Facebook's React/Meta framework updates its controlled state cleanly.
- *    - Decode base64 images into `File` objects, construct a `DataTransfer`, assign to `<input type="file">`,
- *      and dispatch `input` + `change` events (if no file input is mounted yet, click the Photo/Ảnh button
- *      first while intercepting `HTMLInputElement.prototype.click` so the native iOS file picker does NOT pop up).
- * 4. Post status telemetry back to React Native via `window.ReactNativeWebView.postMessage`.
+ * Designed specifically for Facebook's 2025-2026 Mobile Web (MWeb / MTouch / MBasic):
+ * 1. Detects login/checkpoint wall -> asks user to sign in once (cookies persist via sharedCookiesEnabled).
+ * 2. Automatically clicks the "Bạn đang nghĩ gì?" / "What's on your mind?" / "Tạo bài viết" trigger
+ *    (checking button text, aria-label, data-sigil, and composer placeholder containers).
+ * 3. Fills caption into <textarea> OR Lexical/Draft contenteditable textbox via InputEvent + ClipboardEvent('paste')
+ *    fallback (crucial for Meta's Lexical editor on iOS WKWebView where execCommand alone can be ignored).
+ * 4. Decodes base64 images into `File` objects and injects them into `<input type="file">` via `DataTransfer`
+ *    (with silent interception of `HTMLInputElement.prototype.click` so the iOS native picker never blocks).
+ * 5. When `autoSubmit` is true AND both caption & images are confirmed mounted in the composer, waits for
+ *    Facebook's upload preview thumbnail to settle, then automatically clicks the enabled "Đăng" / "Post" button.
  */
 export function buildFacebookAutoComposeScript(
   caption: string,
-  images: EncodedImagePayload[]
+  images: EncodedImagePayload[],
+  options: FbAutoComposeOptions = { autoSubmit: true }
 ): string {
   const payloadJson = JSON.stringify({
     caption,
     images,
+    autoSubmit: options.autoSubmit,
   });
 
   return `
@@ -45,25 +50,30 @@ export function buildFacebookAutoComposeScript(
     } catch (e) {}
   }
 
+  function isVisible(el) {
+    if (!el) return false;
+    var style = window.getComputedStyle(el);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
+      return false;
+    }
+    var rect = el.getBoundingClientRect();
+    return rect.width > 4 && rect.height > 4;
+  }
+
   function isLoginPage() {
     var href = (window.location.href || '').toLowerCase();
     if (href.indexOf('/login') !== -1 || href.indexOf('/checkpoint') !== -1) {
       return true;
     }
     var pass = document.querySelector('input[type="password"], input[name="pass"]');
-    var feedComposer = findComposerBox();
-    return Boolean(pass && !feedComposer);
-  }
-
-  function isVisible(el) {
-    if (!el) return false;
-    var rect = el.getBoundingClientRect();
-    return rect.width > 0 && rect.height > 0;
+    var composer = findComposerBox();
+    return Boolean(pass && !composer);
   }
 
   function findComposerBox() {
     var selectors = [
       'textarea[name="xc_message"]',
+      'textarea[data-sigil*="composer"]',
       'textarea[placeholder*="nghĩ gì"]',
       'textarea[placeholder*="mind"]',
       'textarea[aria-label*="nghĩ gì"]',
@@ -71,7 +81,10 @@ export function buildFacebookAutoComposeScript(
       'div[role="textbox"][contenteditable="true"]',
       'div[contenteditable="true"][aria-label*="nghĩ gì"]',
       'div[contenteditable="true"][aria-label*="mind"]',
+      'div[contenteditable="true"][data-lexical-editor="true"]',
       'form[action*="composer"] textarea',
+      'div[role="dialog"] textarea',
+      'div[role="dialog"] div[contenteditable="true"]',
       'textarea'
     ];
     for (var i = 0; i < selectors.length; i++) {
@@ -79,9 +92,15 @@ export function buildFacebookAutoComposeScript(
       for (var j = 0; j < list.length; j++) {
         var el = list[j];
         if (!isVisible(el)) continue;
-        // Skip search boxes or comment inputs
         var ph = ((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
-        if (ph.indexOf('tìm kiếm') !== -1 || ph.indexOf('search') !== -1 || ph.indexOf('bình luận') !== -1 || ph.indexOf('comment') !== -1) {
+        if (
+          ph.indexOf('tìm kiếm') !== -1 ||
+          ph.indexOf('search') !== -1 ||
+          ph.indexOf('bình luận') !== -1 ||
+          ph.indexOf('comment') !== -1 ||
+          ph.indexOf('tin nhắn') !== -1 ||
+          ph.indexOf('message') !== -1
+        ) {
           continue;
         }
         return el;
@@ -91,22 +110,45 @@ export function buildFacebookAutoComposeScript(
   }
 
   function clickOpenComposerTrigger() {
-    var nodes = Array.from(document.querySelectorAll('[role="button"], button, a, div, span'));
+    // 1. Direct m.facebook.com composer anchor or trigger button
+    var directSelectors = [
+      '[aria-label*="Bạn đang nghĩ gì"]',
+      '[aria-label*="What\'s on your mind"]',
+      '[aria-label*="Tạo bài viết"]',
+      '[aria-label*="Create a post"]',
+      '[aria-label*="Make a post"]',
+      '[data-sigil*="m-composer-trigger"]',
+      'a[href*="/composer/"]'
+    ];
+    for (var s = 0; s < directSelectors.length; s++) {
+      var direct = document.querySelector(directSelectors[s]);
+      if (direct && isVisible(direct)) {
+        try {
+          direct.click();
+          return true;
+        } catch (e) {}
+      }
+    }
+
+    // 2. Text scan over clickable feed triggers
+    var nodes = Array.from(document.querySelectorAll('[role="button"], button, a, div[tabindex="0"], span'));
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (!isVisible(el)) continue;
-      var txt = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
+      var txt = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim().toLowerCase();
       if (
         txt === 'bạn đang nghĩ gì?' ||
         txt === 'bạn đang nghĩ gì' ||
         txt === "what's on your mind?" ||
         txt === 'tạo bài viết' ||
         txt === 'create post' ||
+        txt === 'đăng trạng thái' ||
         txt.indexOf('bạn đang nghĩ gì') === 0 ||
         txt.indexOf("what's on your mind") === 0
       ) {
         try {
-          el.click();
+          var target = el.closest('[role="button"], button, a') || el;
+          target.click();
           return true;
         } catch (e) {}
       }
@@ -114,10 +156,19 @@ export function buildFacebookAutoComposeScript(
     return false;
   }
 
+  function readBoxText(el) {
+    if (!el) return '';
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      return (el.value || '').trim();
+    }
+    return (el.innerText || el.textContent || '').trim();
+  }
+
   function setNativeTextValue(el, text) {
     if (!el || !text) return false;
     try {
       el.focus();
+      el.click();
     } catch (e) {}
 
     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
@@ -132,11 +183,27 @@ export function buildFacebookAutoComposeScript(
       }
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
-      return (el.value || '').trim().length > 0;
+      return readBoxText(el).length > 0;
     }
 
     if (el.isContentEditable) {
-      // Clear existing placeholder / content and insert text via execCommand so Draft/Lexical updates internal state
+      // Method 1: Synthetic ClipboardEvent('paste') — works best with Meta's Lexical/Draft editors
+      try {
+        var dt = new DataTransfer();
+        dt.setData('text/plain', text);
+        var pasteEvt = new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData: dt
+        });
+        el.dispatchEvent(pasteEvt);
+      } catch (e) {}
+
+      if (readBoxText(el).indexOf(text.slice(0, Math.min(8, text.length))) !== -1) {
+        return true;
+      }
+
+      // Method 2: Selection + execCommand('insertText')
       try {
         var selection = window.getSelection();
         var range = document.createRange();
@@ -151,7 +218,14 @@ export function buildFacebookAutoComposeScript(
       } catch (e) {
         el.textContent = text;
       }
+
       try {
+        el.dispatchEvent(new InputEvent('beforeinput', {
+          bubbles: true,
+          cancelable: true,
+          inputType: 'insertText',
+          data: text
+        }));
         el.dispatchEvent(new InputEvent('input', {
           bubbles: true,
           cancelable: true,
@@ -161,7 +235,7 @@ export function buildFacebookAutoComposeScript(
       } catch (e) {
         el.dispatchEvent(new Event('input', { bubbles: true }));
       }
-      return (el.innerText || el.textContent || '').trim().length > 0;
+      return readBoxText(el).length > 0;
     }
 
     return false;
@@ -178,7 +252,7 @@ export function buildFacebookAutoComposeScript(
         for (var k = 0; k < len; k++) {
           bytes[k] = binStr.charCodeAt(k);
         }
-        var file = new File([bytes], img.name || ('photo_' + i + '.jpg'), {
+        var file = new File([bytes], img.name || ('photo_' + (i + 1) + '.jpg'), {
           type: img.mimeType || 'image/jpeg',
           lastModified: Date.now()
         });
@@ -192,12 +266,11 @@ export function buildFacebookAutoComposeScript(
     var inputs = Array.from(document.querySelectorAll('input[type="file"]'));
     if (inputs.length === 0) return null;
 
-    // Prefer file inputs accepting images or allowing multiple files
     var scored = inputs.map(function(inp) {
       var accept = (inp.getAttribute('accept') || '').toLowerCase();
       var score = 0;
-      if (accept.indexOf('image') !== -1) score += 3;
-      if (inp.multiple) score += 2;
+      if (accept.indexOf('image') !== -1) score += 4;
+      if (inp.multiple) score += 3;
       if (inp.closest && inp.closest('[role="dialog"], form')) score += 2;
       return { inp: inp, score: score };
     });
@@ -207,8 +280,6 @@ export function buildFacebookAutoComposeScript(
 
   function triggerPhotoInputMountSilently() {
     if (window.__FB_ORIG_INPUT_CLICK__) return;
-    // Temporarily intercept input[type=file].click() so clicking FB's "Ảnh/Video" button mounts the
-    // file input into DOM without opening the iOS system photo picker dialog.
     var origClick = HTMLInputElement.prototype.click;
     window.__FB_ORIG_INPUT_CLICK__ = origClick;
     HTMLInputElement.prototype.click = function() {
@@ -219,7 +290,7 @@ export function buildFacebookAutoComposeScript(
       return origClick.apply(this, arguments);
     };
 
-    var btns = Array.from(document.querySelectorAll('[role="button"], button, a, div, span'));
+    var btns = Array.from(document.querySelectorAll('[role="button"], button, a, div[tabindex="0"], span'));
     for (var i = 0; i < btns.length; i++) {
       var el = btns[i];
       if (!isVisible(el)) continue;
@@ -227,13 +298,14 @@ export function buildFacebookAutoComposeScript(
       if (
         label === 'ảnh/video' ||
         label === 'ảnh' ||
+        label === 'hình ảnh' ||
         label === 'photo/video' ||
         label === 'photo' ||
         label.indexOf('thêm ảnh') !== -1 ||
         label.indexOf('add photo') !== -1
       ) {
         try {
-          el.click();
+          (el.closest('[role="button"], button, a') || el).click();
           break;
         } catch (e) {}
       }
@@ -244,7 +316,7 @@ export function buildFacebookAutoComposeScript(
         HTMLInputElement.prototype.click = window.__FB_ORIG_INPUT_CLICK__;
         window.__FB_ORIG_INPUT_CLICK__ = null;
       }
-    }, 1500);
+    }, 1800);
   }
 
   function injectFilesIntoInput(inputEl, files) {
@@ -255,28 +327,55 @@ export function buildFacebookAutoComposeScript(
       for (var i = 0; i < maxCount; i++) {
         dt.items.add(files[i]);
       }
-      Object.defineProperty(inputEl, 'files', {
-        configurable: true,
-        writable: true,
-        value: dt.files
-      });
+      try {
+        inputEl.files = dt.files;
+      } catch (assignErr) {
+        Object.defineProperty(inputEl, 'files', {
+          configurable: true,
+          writable: true,
+          value: dt.files
+        });
+      }
       inputEl.dispatchEvent(new Event('input', { bubbles: true }));
       inputEl.dispatchEvent(new Event('change', { bubbles: true }));
       return true;
     } catch (e) {
-      try {
-        var dt2 = new DataTransfer();
-        for (var j = 0; j < files.length; j++) {
-          dt2.items.add(files[j]);
-        }
-        inputEl.files = dt2.files;
-        inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-        inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+      return false;
+    }
+  }
+
+  function hasPreviewImageInComposer() {
+    var imgs = Array.from(document.querySelectorAll('img'));
+    for (var i = 0; i < imgs.length; i++) {
+      var src = imgs[i].src || '';
+      if (src.indexOf('blob:') === 0 || src.indexOf('data:image') === 0) {
         return true;
-      } catch (e2) {
-        return false;
+      }
+      // Uploaded photo preview inside composer dialog
+      if (src.indexOf('scontent') !== -1 && imgs[i].closest && imgs[i].closest('[role="dialog"], form')) {
+        var r = imgs[i].getBoundingClientRect();
+        if (r.width >= 60 && r.height >= 60) return true;
       }
     }
+    return false;
+  }
+
+  function findSubmitPostButton() {
+    var candidates = Array.from(document.querySelectorAll('button, input[type="submit"], [role="button"]'));
+    for (var i = 0; i < candidates.length; i++) {
+      var el = candidates[i];
+      if (!isVisible(el)) continue;
+      var disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
+      if (disabled) continue;
+
+      var txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (txt === 'đăng' || txt === 'post' || txt === 'đăng bài' || txt === 'share now') {
+        // Avoid clicking "Đăng nhập" (Log in) or "Đăng ký" (Sign up)
+        if (txt.indexOf('đăng nhập') !== -1 || txt.indexOf('đăng ký') !== -1) continue;
+        return el;
+      }
+    }
+    return null;
   }
 
   // Main orchestrator
@@ -289,6 +388,8 @@ export function buildFacebookAutoComposeScript(
     filledText: !PAYLOAD.caption || PAYLOAD.caption.trim().length === 0,
     attachedImages: !PAYLOAD.images || PAYLOAD.images.length === 0,
     triedMountPhotoInput: false,
+    readyTick: 0,
+    submitted: false,
     ticks: 0
   };
 
@@ -299,20 +400,20 @@ export function buildFacebookAutoComposeScript(
 
     if (isLoginPage()) {
       clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
-      postStatus('login_required', 'Đăng nhập Facebook 1 lần ngay tại đây — app sẽ tự điền bài và ảnh ngay sau đó.');
+      postStatus('login_required', 'Đăng nhập Facebook 1 lần tại đây — app sẽ tự đăng bài kèm ảnh ngay sau khi vào trang chủ.');
       return;
     }
 
     var composerBox = findComposerBox();
     if (!composerBox) {
-      if (!state.openedComposer) {
+      if (!state.openedComposer || state.ticks % 4 === 0) {
         var clicked = clickOpenComposerTrigger();
         if (clicked) {
           state.openedComposer = true;
-          postStatus('opening', 'Đang mở khung tạo bài viết Facebook...');
+          postStatus('opening', 'Đang tự mở khung tạo bài viết Facebook...');
         }
       }
-      if (state.ticks >= 22) {
+      if (state.ticks >= 25) {
         clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
         postStatus('manual_hint', 'Chạm vào ô "Bạn đang nghĩ gì?" rồi bấm nút "Tự điền lại" ở góc phải trên.');
       }
@@ -324,7 +425,7 @@ export function buildFacebookAutoComposeScript(
       var okText = setNativeTextValue(composerBox, PAYLOAD.caption);
       if (okText) {
         state.filledText = true;
-        postStatus('text_filled', 'Đã tự điền nội dung bài viết...');
+        postStatus('text_filled', 'Đã tự điền tiêu đề & nội dung...');
       }
     }
 
@@ -341,23 +442,58 @@ export function buildFacebookAutoComposeScript(
         if (okFiles) {
           state.attachedImages = true;
           window.__FB_INTERCEPTED_FILE_INPUT__ = null;
+          postStatus('uploading', 'Đang tải ' + preparedFiles.length + ' ảnh lên khung bài viết...');
         }
       }
     }
 
+    // Step C: Auto-submit when both text & images are ready
     if (state.filledText && state.attachedImages) {
-      clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
-      postStatus('ready', 'Đã tự tạo bài viết, điền sẵn chữ & nạp ' + preparedFiles.length + ' ảnh! Chỉ cần bấm ĐĂNG.', {
-        imageCount: preparedFiles.length,
-        hasText: Boolean(PAYLOAD.caption && PAYLOAD.caption.trim())
-      });
-      return;
+      if (state.readyTick === 0) {
+        state.readyTick = state.ticks;
+      }
+
+      if (!PAYLOAD.autoSubmit) {
+        clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
+        postStatus('ready', 'Đã điền sẵn chữ & ' + preparedFiles.length + ' ảnh! Chỉ cần bấm ĐĂNG.', {
+          imageCount: preparedFiles.length,
+          hasText: Boolean(PAYLOAD.caption && PAYLOAD.caption.trim())
+        });
+        return;
+      }
+
+      // Wait briefly for image upload preview to finish rendering before clicking Đăng
+      var waitedTicks = state.ticks - state.readyTick;
+      var imagesSettled = preparedFiles.length === 0 || hasPreviewImageInComposer() || waitedTicks >= 5;
+      if (!imagesSettled) {
+        return;
+      }
+
+      var submitBtn = findSubmitPostButton();
+      if (submitBtn && !state.submitted) {
+        state.submitted = true;
+        try {
+          submitBtn.click();
+          clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
+          postStatus('posted', 'Đã tự bấm ĐĂNG bài viết kèm tiêu đề & ' + preparedFiles.length + ' ảnh lên Facebook!', {
+            imageCount: preparedFiles.length,
+            hasText: Boolean(PAYLOAD.caption && PAYLOAD.caption.trim())
+          });
+          return;
+        } catch (e) {}
+      }
+
+      if (waitedTicks >= 10) {
+        clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
+        postStatus('ready', 'Đã điền sẵn chữ & ảnh. Bấm nút ĐĂNG trên màn hình để hoàn tất!');
+        return;
+      }
     }
 
-    if (state.ticks >= 28) {
+    if (state.ticks >= 35) {
       clearInterval(window.__FB_AUTO_COMPOSER_TIMER__);
       if (state.filledText && !state.attachedImages) {
-        postStatus('partial', 'Đã điền sẵn chữ. Nếu ảnh chưa lên, bấm nút Ảnh trên Facebook hoặc bấm "Tự điền lại".');
+        postStatus('partial', 'Đã điền sẵn chữ. Nếu ảnh chưa lên, bấm biểu tượng Ảnh hoặc "Tự điền lại".');
       } else {
         postStatus('manual_hint', 'Chạm vào ô viết bài rồi bấm "Tự điền lại" ở góc phải trên.');
       }

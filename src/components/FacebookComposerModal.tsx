@@ -26,7 +26,9 @@ interface FacebookComposerModalProps {
   visible: boolean;
   caption: string;
   images: LocalMediaItem[];
+  autoSubmit: boolean;
   onClose: () => void;
+  onPostSubmitted?: () => void;
   onFallbackToNativeApp: () => void;
 }
 
@@ -36,7 +38,9 @@ export function FacebookComposerModal({
   visible,
   caption,
   images,
+  autoSubmit,
   onClose,
+  onPostSubmitted,
   onFallbackToNativeApp,
 }: FacebookComposerModalProps) {
   const webViewRef = useRef<WebView<Record<string, unknown>> | null>(null);
@@ -104,9 +108,11 @@ export function FacebookComposerModal({
 
   const injectComposerAutomation = useCallback(() => {
     if (isPreparingFiles) return;
-    const script = buildFacebookAutoComposeScript(caption, encodedImages);
+    const script = buildFacebookAutoComposeScript(caption, encodedImages, {
+      autoSubmit,
+    });
     webViewRef.current?.injectJavaScript(script);
-  }, [caption, encodedImages, isPreparingFiles]);
+  }, [caption, encodedImages, isPreparingFiles, autoSubmit]);
 
   // If images finish encoding after the WebView already loaded, run automation immediately
   useEffect(() => {
@@ -134,15 +140,18 @@ export function FacebookComposerModal({
       if (data.type !== 'FB_COMPOSER_STATUS') return;
       if (data.phase) setPhase(data.phase);
       if (data.message) setStatusText(data.message);
-      if (data.phase === 'ready') {
+      if (data.phase === 'ready' || data.phase === 'posted') {
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      }
+      if (data.phase === 'posted') {
+        onPostSubmitted?.();
       }
     } catch {
       // Ignore unrelated webview messages
     }
   };
 
-  const isReady = phase === 'ready';
+  const isReady = phase === 'ready' || phase === 'posted';
   const isLoginNeeded = phase === 'login_required';
 
   return (

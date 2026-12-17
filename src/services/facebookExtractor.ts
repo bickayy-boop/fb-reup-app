@@ -177,14 +177,55 @@ export async function extractFacebookPostViaHttp(
     const parsed1 = parseFacebookHtml(res1.html, normalizedUrl, res1.finalUrl, false);
     bestResult = mergeExtractionResults(bestResult, parsed1);
 
-    if (bestResult.caption.length > 0 && bestResult.imageUrls.length > 0) {
+    // Only stop early if we got a rich Relay JSON result (not a truncated single-image OG preview)
+    const ogTruncated = /\.\.\.$|…$/.test(bestResult.caption);
+    if (
+      bestResult.strategyUsed === 'relay_json' &&
+      bestResult.caption.length > 0 &&
+      bestResult.imageUrls.length > 0 &&
+      !ogTruncated
+    ) {
       return bestResult;
     }
   } catch {
     // Continue to fallback strategies
   }
 
-  // Stage 2: Crawler UA fetch (works well on facebook.com/share/<id> links)
+  // Stage 2: Desktop UA fetch on resolved URL (Desktop HTML embeds complete Relay JSON with full album & full caption)
+  if (
+    settings.userAgentPreset !== 'desktop' &&
+    (bestResult.strategyUsed !== 'relay_json' || bestResult.imageUrls.length <= 1)
+  ) {
+    try {
+      const desktopTarget = (bestResult.resolvedUrl || normalizedUrl).replace(
+        /^https?:\/\/(?:m|mbasic)\.facebook\.com/i,
+        'https://www.facebook.com'
+      );
+      const resDesktop = await fetchHtmlWithTimeout(
+        desktopTarget,
+        buildBrowserHeaders(USER_AGENTS.desktop, settings.cookie)
+      );
+      const parsedDesktop = parseFacebookHtml(
+        resDesktop.html,
+        normalizedUrl,
+        resDesktop.finalUrl,
+        false
+      );
+      bestResult = mergeExtractionResults(bestResult, parsedDesktop);
+
+      if (
+        bestResult.strategyUsed === 'relay_json' &&
+        bestResult.caption.length > 0 &&
+        bestResult.imageUrls.length > 0
+      ) {
+        return bestResult;
+      }
+    } catch {
+      // Continue to crawler fallback
+    }
+  }
+
+  // Stage 3: Crawler UA fetch (works well on facebook.com/share/<id> links)
   if (
     settings.userAgentPreset !== 'crawler' &&
     (bestResult.caption.length === 0 || bestResult.imageUrls.length === 0)
@@ -209,7 +250,7 @@ export async function extractFacebookPostViaHttp(
     }
   }
 
-  // Stage 3: mbasic.facebook.com fallback (particularly strong with cookie or public posts)
+  // Stage 4: mbasic.facebook.com fallback (particularly strong with cookie or public posts)
   if (bestResult.caption.length === 0 || bestResult.imageUrls.length === 0) {
     try {
       const mbasicTarget = toMbasicUrl(bestResult.resolvedUrl || normalizedUrl);
@@ -224,13 +265,13 @@ export async function extractFacebookPostViaHttp(
     }
   }
 
-  // Stage 4: m.facebook.com desktop/mobile swap if still sparse
+  // Stage 5: m.facebook.com fallback if still sparse
   if (bestResult.caption.length === 0 && bestResult.imageUrls.length === 0) {
     try {
       const mobileTarget = toMobileUrl(bestResult.resolvedUrl || normalizedUrl);
       const res4 = await fetchHtmlWithTimeout(
         mobileTarget,
-        buildBrowserHeaders(USER_AGENTS.desktop, settings.cookie)
+        buildBrowserHeaders(USER_AGENTS.mobile, settings.cookie)
       );
       const parsed4 = parseFacebookHtml(res4.html, normalizedUrl, res4.finalUrl, false);
       bestResult = mergeExtractionResults(bestResult, parsed4);

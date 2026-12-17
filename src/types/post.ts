@@ -33,6 +33,7 @@ export interface AdvancedSettings {
   customUserAgent: string;
   customApiEndpoint: string;
   fbPostMode: FbPostMode;
+  fbAutoSubmitPost: boolean;
   iosShareStrategy: IosShareStrategy;
   autoCopyCaptionOnShare: boolean;
   includeSourceLink: boolean;
@@ -70,6 +71,7 @@ export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettings = {
   customUserAgent: '',
   customApiEndpoint: '',
   fbPostMode: 'in_app_auto',
+  fbAutoSubmitPost: true,
   iosShareStrategy: 'share_sheet',
   autoCopyCaptionOnShare: true,
   includeSourceLink: false,

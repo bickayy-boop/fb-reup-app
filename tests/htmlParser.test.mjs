@@ -11,11 +11,20 @@ import {
   parseFacebookHtml,
 } from '../src/services/htmlParser.ts';
 
-test('normalizeFacebookUrl strips tracking params and accepts /share/ links', () => {
-  const input =
-    'Xem bài này nè https://www.facebook.com/share/19yeABC/?mibextid=wwXIfr&rdid=xyz123';
-  const normalized = normalizeFacebookUrl(input);
-  assert.equal(normalized, 'https://www.facebook.com/share/19yeABC/');
+test('normalizeFacebookUrl preserves /share/ links and strips tracking on standard post URLs', () => {
+  const shareInput =
+    'Xem bài này nè https://www.facebook.com/share/19yeABC/?mibextid=wwXIfr.';
+  assert.equal(
+    normalizeFacebookUrl(shareInput),
+    'https://www.facebook.com/share/19yeABC/?mibextid=wwXIfr'
+  );
+
+  const postInput =
+    'https://www.facebook.com/somepage/posts/12345/?mibextid=wwXIfr&rdid=xyz123';
+  assert.equal(
+    normalizeFacebookUrl(postInput),
+    'https://www.facebook.com/somepage/posts/12345/'
+  );
 });
 
 test('normalizeFacebookUrl unwraps l.facebook.com redirect links', () => {

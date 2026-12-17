@@ -26,6 +26,9 @@ export function normalizeFacebookUrl(rawInput: string): string {
   const urlMatch = trimmed.match(/https?:\/\/[^\s"'<>]+/i);
   let candidate = urlMatch ? urlMatch[0] : trimmed;
 
+  // Strip trailing punctuation often included when copying from chat/messages
+  candidate = candidate.replace(/[.,;!?)\]]+$/, '');
+
   if (!/^https?:\/\//i.test(candidate)) {
     candidate = `https://${candidate}`;
   }
@@ -58,10 +61,15 @@ export function normalizeFacebookUrl(rawInput: string): string {
     }
   }
 
-  // Strip noisy tracking params while keeping essential post identifiers (story_fbid, fbid, id, v)
-  for (const key of Array.from(parsed.searchParams.keys())) {
-    if (TRACKING_PARAMS.has(key) || key.startsWith('__cft__')) {
-      parsed.searchParams.delete(key);
+  // IMPORTANT: Preserve /share/ URLs intact (do NOT strip params like mibextid on /share/ links
+  // because Facebook sometimes rejects or changes redirect behavior on share links), and only
+  // strip noisy tracking params on standard post/permalink URLs.
+  const isShareShortlink = /^\/share\//i.test(parsed.pathname);
+  if (!isShareShortlink) {
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (TRACKING_PARAMS.has(key) || key.startsWith('__cft__')) {
+        parsed.searchParams.delete(key);
+      }
     }
   }
 
@@ -302,11 +310,15 @@ export function extractFromRelayJson(html: string): {
     regexScanRelayFragment(html, captions, imageUrls);
   }
 
-  // Pick the richest/longest caption (usually the full post text, not a short comment)
-  const bestCaption = captions
+  // Pick the primary story caption first (if Comet story message was found), else longest valid caption
+  const cleanedCaptions = captions
     .map(cleanCaptionText)
-    .filter((c) => c.length > 0)
-    .sort((a, b) => b.length - a.length)[0] ?? '';
+    .filter(
+      (c) =>
+        c.length > 0 &&
+        !/^(xem thêm|see more|đăng nhập|log in|facebook|tạo tài khoản)/i.test(c)
+    );
+  const bestCaption = cleanedCaptions[0] ?? '';
 
   return {
     caption: bestCaption,
@@ -334,8 +346,15 @@ function walkRelayNode(
   if (typeof node !== 'object') return;
   const obj = node as Record<string, unknown>;
 
-  // Extract post caption from comet story message object
+  // Extract post caption from comet story message object — skip comment nodes!
+  const typeName = typeof obj.__typename === 'string' ? obj.__typename : '';
+  const isCommentNode =
+    typeName.toLowerCase().includes('comment') ||
+    typeof obj.comment_action_links !== 'undefined' ||
+    typeof obj.legacy_fbid === 'string' && typeof obj.body === 'object';
+
   if (
+    !isCommentNode &&
     obj.message &&
     typeof obj.message === 'object' &&
     typeof (obj.message as Record<string, unknown>).text === 'string'
@@ -345,6 +364,25 @@ function walkRelayNode(
       captions.push(txt);
     }
   }
+
+  // Also inspect Comet story comet_sections.content.story.message (the true primary post text)
+  if (
+    obj.comet_sections &&
+    typeof obj.comet_sections === 'object'
+  ) {
+    const cs = obj.comet_sections as Record<string, unknown>;
+    const content = cs.content as Record<string, unknown> | undefined;
+    const story = content?.story as Record<string, unknown> | undefined;
+    const msg = story?.message as Record<string, unknown> | undefined;
+    if (msg && typeof msg.text === 'string' && msg.text.trim().length >= 2) {
+      // Unshift primary post caption so it is prioritized over comments
+      captions.unshift(msg.text.trim());
+    }
+  }
+
+  // Skip descending into comment lists (`comments`, `display_comments`, `top_level_comments`)
+  // so comment text or comment photos never pollute the extracted post.
+  if (isCommentNode) return;
 
   // Extract author name if present inside actors[0].name
   if (Array.isArray(obj.actors) && obj.actors.length > 0) {
@@ -368,7 +406,18 @@ function walkRelayNode(
     }
   }
 
-  for (const value of Object.values(obj)) {
+  for (const [key, value] of Object.entries(obj)) {
+    if (
+      key === 'comments' ||
+      key === 'display_comments' ||
+      key === 'top_level_comments' ||
+      key === 'feedback_context' ||
+      key === 'comment_rendering_instance' ||
+      key === 'associated_video' ||
+      key === 'related_stories'
+    ) {
+      continue;
+    }
     if (value && typeof value === 'object') {
       walkRelayNode(value, captions, imageUrls, onAuthor, depth + 1);
     }
@@ -512,8 +561,14 @@ export function parseFacebookHtml(
   const relay = extractFromRelayJson(html);
   const og = extractFromOpenGraph(html);
 
-  const caption =
-    relay.caption.length >= og.caption.length ? relay.caption : og.caption;
+  // Check whether Relay caption looks truncated or garbage; if OG is clearly better and Relay didn't find full text, prefer the fuller one
+  const isTruncatedOg = /\.\.\.$|…$/.test(og.caption);
+  let caption = '';
+  if (relay.caption && (!og.caption || relay.caption.length >= og.caption.length || isTruncatedOg)) {
+    caption = relay.caption;
+  } else {
+    caption = og.caption || relay.caption;
+  }
 
   // Merge Relay images first (usually multi-photo high-res), then OG images
   const mergedImages = deduplicateImageUrls([...relay.imageUrls, ...og.imageUrls]);

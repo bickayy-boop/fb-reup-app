@@ -195,6 +195,16 @@ export function AdvancedSettingsPanel({
 
       {/* Switches */}
       <View style={styles.switchRow}>
+        <Text style={styles.switchLabel}>Tự bấm nút ĐĂNG trên Facebook</Text>
+        <Switch
+          value={settings.fbAutoSubmitPost}
+          onValueChange={(val) => update('fbAutoSubmitPost', val)}
+          trackColor={{ false: Colors.bgPill, true: Colors.primaryStart }}
+          thumbColor={Colors.white}
+        />
+      </View>
+
+      <View style={styles.switchRow}>
         <Text style={styles.switchLabel}>Tự chép nội dung khi bấm đăng</Text>
         <Switch
           value={settings.autoCopyCaptionOnShare}

@@ -6,7 +6,7 @@ import {
   HistoryItem,
 } from '../types/post';
 
-const SETTINGS_KEY = '@fb_reup/advanced_settings_v3';
+const SETTINGS_KEY = '@fb_reup/advanced_settings_v4';
 const HISTORY_KEY = '@fb_reup/history_v1';
 const MAX_HISTORY_ITEMS = 25;
 
