@@ -67,7 +67,7 @@ export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettings = {
   userAgentPreset: 'mobile',
   customUserAgent: '',
   customApiEndpoint: '',
-  iosShareStrategy: 'share_sheet',
+  iosShareStrategy: 'save_and_open',
   autoCopyCaptionOnShare: true,
   includeSourceLink: false,
 };

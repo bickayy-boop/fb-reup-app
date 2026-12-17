@@ -274,36 +274,44 @@ public final class SocialPosterModule: Module {
   ) {
     DispatchQueue.main.async {
       let schemes = platform.lowercased() == "zalo"
-        ? ["zalo://"]
-        : ["fb://composer", "fb://publish/profile/me", "fb://"]
+        ? ["zalo://timeline", "zalo://"]
+        : ["fb://publish/profile/me", "fb://composer", "fb://"]
 
-      for scheme in schemes {
-        if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
-          UIApplication.shared.open(url, options: [:]) { opened in
-            if opened {
-              let result = ShareResultRecord(
-                launched: true,
-                mode: "ios_save_open",
-                completed: true,
-                activityType: scheme,
-                imageCount: imageCount,
-                copiedCaption: copiedCaption
-              )
-              promise.resolve(result)
-            } else {
-              promise.reject("ERR_OPEN_FAILED", "Không thể mở ứng dụng \(platform).")
-            }
-          }
+      func tryNext(_ index: Int) {
+        guard index < schemes.count else {
+          promise.reject(
+            "ERR_APP_NOT_INSTALLED",
+            platform.lowercased() == "zalo"
+              ? "Chưa cài đặt Zalo trên iPhone/iPad này."
+              : "Chưa cài đặt Facebook trên iPhone/iPad này."
+          )
           return
+        }
+
+        let scheme = schemes[index]
+        guard let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) else {
+          tryNext(index + 1)
+          return
+        }
+
+        UIApplication.shared.open(url, options: [:]) { opened in
+          if opened {
+            let result = ShareResultRecord(
+              launched: true,
+              mode: "ios_save_open",
+              completed: true,
+              activityType: scheme,
+              imageCount: imageCount,
+              copiedCaption: copiedCaption
+            )
+            promise.resolve(result)
+          } else {
+            tryNext(index + 1)
+          }
         }
       }
 
-      promise.reject(
-        "ERR_APP_NOT_INSTALLED",
-        platform.lowercased() == "zalo"
-          ? "Chưa cài đặt Zalo trên iPhone/iPad này."
-          : "Chưa cài đặt Facebook trên iPhone/iPad này."
-      )
+      tryNext(0)
     }
   }
 

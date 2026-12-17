@@ -37,8 +37,8 @@ const UA_PRESETS: { value: UserAgentPreset; label: string }[] = [
 ];
 
 const IOS_STRATEGIES: { value: IosShareStrategy; label: string }[] = [
-  { value: 'share_sheet', label: 'Share Extension' },
-  { value: 'save_and_open', label: 'Lưu ảnh + Mở app' },
+  { value: 'save_and_open', label: 'Mở thẳng app (1 chạm)' },
+  { value: 'share_sheet', label: 'Bảng chia sẻ iOS' },
 ];
 
 export function AdvancedSettingsPanel({
