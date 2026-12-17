@@ -3,21 +3,41 @@ import ExpoModulesCore
 import Photos
 import UIKit
 
-struct ShareOptionsRecord: Record {
-  @Field
-  var platform: String = "zalo"
+internal struct ShareOptionsRecord: Record {
+  @Field var platform: String = "zalo"
+  @Field var text: String = ""
+  @Field var imageUris: [String] = []
+  @Field var copyToClipboard: Bool = true
+  @Field var iosStrategy: String = "share_sheet"
 
-  @Field
-  var text: String = ""
+  init() {}
+}
 
-  @Field
-  var imageUris: [String] = []
+internal struct ShareResultRecord: Record {
+  @Field var launched: Bool = true
+  @Field var mode: String = "ios_share_sheet"
+  @Field var completed: Bool = true
+  @Field var activityType: String = ""
+  @Field var imageCount: Int = 0
+  @Field var copiedCaption: Bool = false
 
-  @Field
-  var copyToClipboard: Bool = true
+  init() {}
 
-  @Field
-  var iosStrategy: String = "share_sheet"
+  init(
+    launched: Bool,
+    mode: String,
+    completed: Bool,
+    activityType: String,
+    imageCount: Int,
+    copiedCaption: Bool
+  ) {
+    self.launched = launched
+    self.mode = mode
+    self.completed = completed
+    self.activityType = activityType
+    self.imageCount = imageCount
+    self.copiedCaption = copiedCaption
+  }
 }
 
 private final class CaptionActivityItemSource: NSObject, UIActivityItemSource {
@@ -134,20 +154,22 @@ public final class SocialPosterModule: Module {
       return
     }
 
+    let imageCount = fileUrls.count
     let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
     activityVC.completionWithItemsHandler = { activityType, completed, _, error in
       if let error {
         promise.reject("ERR_SHARE_FAILED", error.localizedDescription)
         return
       }
-      promise.resolve([
-        "launched": true,
-        "mode": "ios_share_sheet",
-        "completed": completed,
-        "activityType": activityType?.rawValue ?? "",
-        "imageCount": fileUrls.count,
-        "copiedCaption": copiedCaption
-      ])
+      let result = ShareResultRecord(
+        launched: true,
+        mode: "ios_share_sheet",
+        completed: completed,
+        activityType: activityType?.rawValue ?? "",
+        imageCount: imageCount,
+        copiedCaption: copiedCaption
+      )
+      promise.resolve(result)
     }
 
     if let popover = activityVC.popoverPresentationController {
@@ -164,47 +186,61 @@ public final class SocialPosterModule: Module {
     controller.present(activityVC, animated: true)
   }
 
+  private func openTargetSocialApp(
+    platform: String,
+    imageCount: Int,
+    copiedCaption: Bool,
+    promise: Promise
+  ) {
+    DispatchQueue.main.async {
+      let schemes = platform.lowercased() == "zalo"
+        ? ["zalo://"]
+        : ["fb://composer", "fb://publish/profile/me", "fb://"]
+
+      for scheme in schemes {
+        if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
+          UIApplication.shared.open(url, options: [:]) { opened in
+            if opened {
+              let result = ShareResultRecord(
+                launched: true,
+                mode: "ios_save_open",
+                completed: true,
+                activityType: scheme,
+                imageCount: imageCount,
+                copiedCaption: copiedCaption
+              )
+              promise.resolve(result)
+            } else {
+              promise.reject("ERR_OPEN_FAILED", "Không thể mở ứng dụng \(platform).")
+            }
+          }
+          return
+        }
+      }
+
+      promise.reject(
+        "ERR_APP_NOT_INSTALLED",
+        platform.lowercased() == "zalo"
+          ? "Chưa cài đặt Zalo trên iPhone/iPad này."
+          : "Chưa cài đặt Facebook trên iPhone/iPad này."
+      )
+    }
+  }
+
   private func handleSaveAndOpen(
     platform: String,
     fileUrls: [URL],
     copiedCaption: Bool,
     promise: Promise
   ) {
-    let openTargetApp: () -> Void = {
-      DispatchQueue.main.async {
-        let schemes = platform.lowercased() == "zalo"
-          ? ["zalo://"]
-          : ["fb://composer", "fb://publish/profile/me", "fb://"]
-
-        for scheme in schemes {
-          if let url = URL(string: scheme), UIApplication.shared.canOpenURL(url) {
-            UIApplication.shared.open(url, options: [:]) { opened in
-              if opened {
-                promise.resolve([
-                  "launched": true,
-                  "mode": "ios_save_open",
-                  "imageCount": fileUrls.count,
-                  "copiedCaption": copiedCaption
-                ])
-              } else {
-                promise.reject("ERR_OPEN_FAILED", "Không thể mở ứng dụng \(platform).")
-              }
-            }
-            return
-          }
-        }
-
-        promise.reject(
-          "ERR_APP_NOT_INSTALLED",
-          platform.lowercased() == "zalo"
-            ? "Chưa cài đặt Zalo trên iPhone/iPad này."
-            : "Chưa cài đặt Facebook trên iPhone/iPad này."
-        )
-      }
-    }
-
+    let imageCount = fileUrls.count
     if fileUrls.isEmpty {
-      openTargetApp()
+      self.openTargetSocialApp(
+        platform: platform,
+        imageCount: 0,
+        copiedCaption: copiedCaption,
+        promise: promise
+      )
       return
     }
 
@@ -216,14 +252,19 @@ public final class SocialPosterModule: Module {
 
       PHPhotoLibrary.shared().performChanges({
         for fileUrl in fileUrls {
-          PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileUrl)
+          _ = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileUrl)
         }
       }) { success, error in
         if let error, !success {
           promise.reject("ERR_PHOTO_SAVE", error.localizedDescription)
           return
         }
-        openTargetApp()
+        self.openTargetSocialApp(
+          platform: platform,
+          imageCount: imageCount,
+          copiedCaption: copiedCaption,
+          promise: promise
+        )
       }
     }
   }

@@ -28,7 +28,10 @@ jobs:
       - name: Generate native iOS project (Expo Prebuild)
         env:
           EXPO_NO_TELEMETRY: '1'
-        run: npx expo prebuild --platform ios --clean --no-install
+        run: |
+          npx expo prebuild --platform ios --clean --no-install
+          echo "export NODE_BINARY=$(which node)" > ios/.xcode.env.local
+          cat ios/.xcode.env.local
 
       - name: Install CocoaPods dependencies
         working-directory: ios
@@ -37,12 +40,12 @@ jobs:
       - name: Build unsigned Release iOS .app
         env:
           RCT_NO_LAUNCH_PACKAGER: '1'
-          NODE_BINARY: node
         run: |
+          set -o pipefail
           WORKSPACE=$(find ios -maxdepth 1 -name "*.xcworkspace" | head -n 1)
           SCHEME=$(basename "$WORKSPACE" .xcworkspace)
-          echo "Using workspace=$WORKSPACE scheme=$SCHEME"
-          xcodebuild \
+          echo "Using workspace=$WORKSPACE scheme=$SCHEME node=$(which node)"
+          if ! xcodebuild \
             -workspace "$WORKSPACE" \
             -scheme "$SCHEME" \
             -configuration Release \
@@ -52,14 +55,26 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            "CODE_SIGN_IDENTITY[sdk=iphoneos*]=" \
+            CODE_SIGN_ENTITLEMENTS="" \
             DEVELOPMENT_TEAM="" \
-            build
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build 2>&1 | tee ios/xcodebuild.log; then
+            echo "=== XCODEBUILD ERRORS ==="
+            grep -E "error:|fatal error:|Undefined symbol|Command .* failed|BUILD FAILED" ios/xcodebuild.log | tail -n 20 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            tail -n 15 ios/xcodebuild.log | while IFS= read -r line; do
+              echo "::warning::$line"
+            done
+            exit 1
+          fi
 
       - name: Package .ipa archive
         run: |
           APP_PATH=$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
-            echo "Built .app bundle not found"
+            echo "::error::Built .app bundle not found"
             exit 1
           fi
           echo "Packaging $APP_PATH"
