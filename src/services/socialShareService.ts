@@ -77,7 +77,10 @@ export async function sharePostToSocial(params: {
     if (res.mode === 'ios_save_open') {
       message = `Đã lưu ${res.imageCount} ảnh mới nhất vào Thư viện & chép chữ → Mở ${appLabel} dán + chọn ảnh.`;
     } else if (res.mode === 'ios_share_sheet') {
-      message = `Chọn biểu tượng ${appLabel} trong bảng chia sẻ (${res.imageCount} ảnh + chữ đã sẵn & đã chép bộ nhớ tạm).`;
+      message =
+        platform === 'zalo' && res.imageCount > 0
+          ? `Chọn Zalo → Nhật ký (đã gửi ${res.imageCount} ảnh & tự chép chữ, chạm Dán vào ô nội dung).`
+          : `Chọn biểu tượng ${appLabel} trong bảng chia sẻ (${res.imageCount} ảnh + chữ đã sẵn).`;
     } else if (res.copiedCaption) {
       message = `Đã mở ${appLabel} kèm ${res.imageCount} ảnh (nội dung sẵn sàng).`;
     }

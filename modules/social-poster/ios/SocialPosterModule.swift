@@ -1,10 +1,8 @@
 // modules/social-poster/ios/SocialPosterModule.swift
 import ExpoModulesCore
 import ImageIO
-import LinkPresentation
 import Photos
 import UIKit
-import UniformTypeIdentifiers
 
 internal struct ShareOptionsRecord: Record {
   @Field var platform: String = "zalo"
@@ -43,53 +41,6 @@ internal struct ShareResultRecord: Record {
   }
 }
 
-/// Supplies a real local JPEG file URL (plus UIImage thumbnail metadata) so both Zalo
-/// and Facebook Share Extensions receive valid public.jpeg attachments even when the
-/// source downloaded from Facebook CDN was WebP or had an arbitrary cache path.
-private final class ShareImageItemSource: NSObject, UIActivityItemSource {
-  private let fileUrl: URL
-  private let previewImage: UIImage?
-  private let captionPreview: String
-
-  init(fileUrl: URL, previewImage: UIImage?, captionPreview: String) {
-    self.fileUrl = fileUrl
-    self.previewImage = previewImage
-    self.captionPreview = captionPreview
-    super.init()
-  }
-
-  func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
-    return previewImage ?? fileUrl
-  }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    itemForActivityType activityType: UIActivity.ActivityType?
-  ) -> Any? {
-    // Passing a real file:// .jpg URL lets iOS Share Extensions (Zalo, Facebook, Messenger)
-    // load public.jpeg / public.file-url directly without hitting Share Extension 120MB RAM limits.
-    return fileUrl
-  }
-
-  func activityViewController(
-    _ activityViewController: UIActivityViewController,
-    dataTypeIdentifierForActivityType activityType: UIActivity.ActivityType?
-  ) -> String {
-    return UTType.jpeg.identifier
-  }
-
-  func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
-    let meta = LPLinkMetadata()
-    if !captionPreview.isEmpty {
-      meta.title = String(captionPreview.prefix(120))
-    }
-    if let previewImage {
-      meta.imageProvider = NSItemProvider(object: previewImage)
-    }
-    return meta
-  }
-}
-
 public final class SocialPosterModule: Module {
   public func definition() -> ModuleDefinition {
     Name("SocialPoster")
@@ -119,9 +70,7 @@ public final class SocialPosterModule: Module {
         return
       }
 
-      // Convert every cached/picked image (including WebP / HEIC) to standard JPEG files
-      // so Zalo & Facebook iOS Share Extensions and Photos library always accept them cleanly.
-      let preparedImages = self.prepareJpegFiles(from: rawUrls)
+      let preparedImages = self.prepareImages(from: rawUrls)
 
       if options.iosStrategy == "save_and_open" {
         self.handleSaveAndOpen(
@@ -134,6 +83,7 @@ public final class SocialPosterModule: Module {
       }
 
       self.presentShareSheet(
+        platform: options.platform,
         text: cleanText,
         preparedImages: preparedImages,
         copiedCaption: copiedCaption,
@@ -161,7 +111,6 @@ public final class SocialPosterModule: Module {
     if let img = UIImage(contentsOfFile: url.path) {
       return img
     }
-    // Fallback via ImageIO (handles WebP / HEIC / AVIF formats that UIImage(contentsOfFile:) may skip)
     guard let data = try? Data(contentsOf: url),
           let source = CGImageSourceCreateWithData(data as CFData, nil),
           let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
@@ -170,15 +119,50 @@ public final class SocialPosterModule: Module {
     return UIImage(cgImage: cgImage)
   }
 
-  private func prepareJpegFiles(from rawUrls: [URL]) -> [(url: URL, image: UIImage?)] {
+  /// Downscales oversized images to max 2048px on longest edge so Zalo's iOS Share Extension
+  /// ("Nhật ký") never crashes or OOMs when loading multiple UIImage attachments.
+  private func normalizedImageForShare(_ image: UIImage, maxDimension: CGFloat = 2048) -> UIImage {
+    let pixelWidth = image.size.width * image.scale
+    let pixelHeight = image.size.height * image.scale
+    let longest = max(pixelWidth, pixelHeight)
+
+    let targetSize: CGSize
+    if longest > maxDimension && longest > 0 {
+      let ratio = maxDimension / longest
+      targetSize = CGSize(
+        width: floor(pixelWidth * ratio),
+        height: floor(pixelHeight * ratio)
+      )
+    } else {
+      targetSize = CGSize(width: pixelWidth, height: pixelHeight)
+    }
+
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = 1.0
+    format.opaque = true
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+    return renderer.image { _ in
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+  }
+
+  private func prepareImages(from rawUrls: [URL]) -> [(url: URL, image: UIImage?)] {
     let fm = FileManager.default
     let stagingDir = fm.temporaryDirectory.appendingPathComponent("social_poster_staged", isDirectory: true)
     try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
-    // Remove older staged files from previous share runs
-    if let existing = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
+    // Keep files for 10 minutes instead of wiping immediately so background Share Extensions
+    // (like Zalo Nhật ký) can still finish reading if another share starts soon.
+    let cutoff = Date().addingTimeInterval(-600)
+    if let existing = try? fm.contentsOfDirectory(
+      at: stagingDir,
+      includingPropertiesForKeys: [.creationDateKey]
+    ) {
       for old in existing {
-        try? fm.removeItem(at: old)
+        let created = (try? old.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
+        if created < cutoff {
+          try? fm.removeItem(at: old)
+        }
       }
     }
 
@@ -189,52 +173,60 @@ public final class SocialPosterModule: Module {
       let decoded = loadDecodedImage(at: sourceUrl)
       let destUrl = stagingDir.appendingPathComponent("post_\(stamp)_\(idx).jpg")
 
-      if let image = decoded, let jpegData = image.jpegData(compressionQuality: 0.92) {
-        do {
-          try jpegData.write(to: destUrl, options: .atomic)
-          results.append((url: destUrl, image: image))
-          continue
-        } catch {
-          // Fall through to raw copy
+      if let rawImage = decoded {
+        let safeImage = normalizedImageForShare(rawImage)
+        if let jpegData = safeImage.jpegData(compressionQuality: 0.9) {
+          do {
+            try jpegData.write(to: destUrl, options: .atomic)
+            results.append((url: destUrl, image: safeImage))
+            continue
+          } catch {
+            // Fall through
+          }
         }
+        results.append((url: sourceUrl, image: safeImage))
+        continue
       }
 
-      // If conversion failed, copy the original file directly
-      do {
-        let fallbackUrl = stagingDir.appendingPathComponent("post_\(stamp)_\(idx).\(sourceUrl.pathExtension.isEmpty ? "jpg" : sourceUrl.pathExtension)")
-        try fm.copyItem(at: sourceUrl, to: fallbackUrl)
-        results.append((url: fallbackUrl, image: decoded))
-      } catch {
-        results.append((url: sourceUrl, image: decoded))
-      }
+      results.append((url: sourceUrl, image: nil))
     }
 
     return results
   }
 
   private func presentShareSheet(
+    platform: String,
     text: String,
     preparedImages: [(url: URL, image: UIImage?)],
     copiedCaption: Bool,
     promise: Promise
   ) {
-    // IMPORTANT for Zalo & Facebook Share Extensions on iOS:
-    // Pass plain NSString first (Zalo's Share Extension checks NSExtensionItem attachments
-    // for kUTTypePlainText / String directly; wrapping text in a custom UIActivityItemSource
-    // causes Zalo to drop the caption). Follow with JPEG file-backed ShareImageItemSources.
+    // CRITICAL FOR ZALO "NHẬT KÝ" ON iOS:
+    // Zalo's iOS Share Extension ("Đăng Nhật ký") crashes with "Có lỗi xảy ra. Vui lòng thử lại."
+    // when given a file:// URL inside another app's sandbox tmp/ directory OR a mixed [String + file:// URL]
+    // payload via UIActivityItemSource. Passing native UIImage objects (public.image, pre-normalized to <=2048px)
+    // alongside plain String (or image-only when Zalo drops mixed items) works reliably for both
+    // Zalo Nhật ký and Facebook Feed Share Extension.
     var items: [Any] = []
-    if !text.isEmpty {
-      items.append(text as NSString)
-    }
+    let isZalo = platform.lowercased() == "zalo"
 
     for entry in preparedImages {
-      items.append(
-        ShareImageItemSource(
-          fileUrl: entry.url,
-          previewImage: entry.image,
-          captionPreview: text
-        )
-      )
+      if let image = entry.image {
+        items.append(image)
+      } else {
+        items.append(entry.url)
+      }
+    }
+
+    if !text.isEmpty {
+      if isZalo && !preparedImages.isEmpty {
+        // Zalo's iOS "Nhật ký" Share Extension handles pure [UIImage] cleanly and lets the user
+        // paste the auto-copied caption directly into the composer without triggering "Có lỗi xảy ra"
+        // caused by Zalo's Timeline parser failing on mixed NSExtensionItem (text + image) payloads.
+        // Caption is already in UIPasteboard.general.string.
+      } else {
+        items.insert(text as NSString, at: 0)
+      }
     }
 
     guard let controller = appContext?.utilities?.currentViewController() else {
