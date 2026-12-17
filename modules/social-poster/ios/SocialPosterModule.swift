@@ -54,6 +54,14 @@ public final class SocialPosterModule: Module {
     }
     .runOnQueue(.main)
 
+    AsyncFunction("isAccessibilityEnabledAsync") { () -> Bool in
+      return false
+    }
+
+    AsyncFunction("openAccessibilitySettingsAsync") { () -> Bool in
+      return false
+    }
+
     AsyncFunction("shareToAppAsync") { (options: ShareOptionsRecord, promise: Promise) in
       let cleanText = options.text.trimmingCharacters(in: .whitespacesAndNewlines)
       var copiedCaption = false

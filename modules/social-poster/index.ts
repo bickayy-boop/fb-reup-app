@@ -30,6 +30,28 @@ export async function isSocialAppInstalledAsync(
   return NativeSocialPoster.isAppInstalledAsync(platform);
 }
 
+export async function isAutoPosterAccessibilityEnabledAsync(): Promise<boolean> {
+  if (!NativeSocialPoster) {
+    return false;
+  }
+  try {
+    return await NativeSocialPoster.isAccessibilityEnabledAsync();
+  } catch {
+    return false;
+  }
+}
+
+export async function openAutoPosterAccessibilitySettingsAsync(): Promise<boolean> {
+  if (!NativeSocialPoster) {
+    return false;
+  }
+  try {
+    return await NativeSocialPoster.openAccessibilitySettingsAsync();
+  } catch {
+    return false;
+  }
+}
+
 export async function shareToSocialAppNativeAsync(
   options: NativeShareOptions
 ): Promise<NativeShareResult> {

@@ -18,9 +18,12 @@ export interface NativeShareResult {
   completed?: boolean;
   imageCount: number;
   copiedCaption: boolean;
+  autoPasteArmed?: boolean;
 }
 
 export interface SocialPosterNativeModule {
   isAppInstalledAsync(platform: NativeSocialPlatform): Promise<boolean>;
+  isAccessibilityEnabledAsync(): Promise<boolean>;
+  openAccessibilitySettingsAsync(): Promise<boolean>;
   shareToAppAsync(options: NativeShareOptions): Promise<NativeShareResult>;
 }

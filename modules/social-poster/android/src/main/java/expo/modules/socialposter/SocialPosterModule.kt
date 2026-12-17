@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.Settings
+import android.text.TextUtils
 import androidx.core.content.FileProvider
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
@@ -50,6 +52,23 @@ class SocialPosterModule : Module() {
 
     AsyncFunction("isAppInstalledAsync") { platform: String ->
       resolveTargetPackage(platform) != null
+    }
+
+    AsyncFunction("isAccessibilityEnabledAsync") {
+      isAccessibilityServiceEnabled()
+    }
+
+    AsyncFunction("openAccessibilitySettingsAsync") {
+      val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      val activity = appContext.currentActivity
+      if (activity != null) {
+        activity.startActivity(intent)
+      } else {
+        context.startActivity(intent)
+      }
+      true
     }
 
     AsyncFunction("shareToAppAsync") { options: ShareOptionsRecord ->
@@ -113,6 +132,13 @@ class SocialPosterModule : Module() {
         )
       }
 
+      val autoClickArmed = isAccessibilityServiceEnabled()
+      if (autoClickArmed) {
+        ZaloAutoPosterState.arm(options.platform, cleanText)
+      } else {
+        ZaloAutoPosterState.reset()
+      }
+
       val activity = appContext.currentActivity
       if (activity != null) {
         activity.startActivity(shareIntent)
@@ -126,8 +152,35 @@ class SocialPosterModule : Module() {
         "mode" to "native_direct",
         "packageName" to preferred.activityInfo.packageName,
         "imageCount" to contentUris.size,
-        "copiedCaption" to copiedCaption
+        "copiedCaption" to copiedCaption,
+        "autoPasteArmed" to autoClickArmed
       )
+    }
+  }
+
+  private fun isAccessibilityServiceEnabled(): Boolean {
+    return try {
+      val enabledServices = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+      ) ?: return false
+
+      val expectedFull = "${context.packageName}/${ZaloAutoPosterAccessibilityService::class.java.name}"
+      val expectedShort = "${context.packageName}/.ZaloAutoPosterAccessibilityService"
+      val splitter = TextUtils.SimpleStringSplitter(':')
+      splitter.setString(enabledServices)
+      while (splitter.hasNext()) {
+        val item = splitter.next()
+        if (item.equals(expectedFull, ignoreCase = true) ||
+          item.equals(expectedShort, ignoreCase = true) ||
+          item.endsWith("ZaloAutoPosterAccessibilityService", ignoreCase = true)
+        ) {
+          return true
+        }
+      }
+      false
+    } catch (_: Exception) {
+      false
     }
   }
 

@@ -81,8 +81,13 @@ export async function sharePostToSocial(params: {
         platform === 'zalo' && res.imageCount > 0
           ? `Chọn Zalo → Nhật ký (đã gửi ${res.imageCount} ảnh & tự chép chữ, chạm Dán vào ô nội dung).`
           : `Chọn biểu tượng ${appLabel} trong bảng chia sẻ (${res.imageCount} ảnh + chữ đã sẵn).`;
+    } else if (res.autoPasteArmed) {
+      message =
+        platform === 'zalo'
+          ? `Đang tự nhấn Nhật ký (Timeline) & dán chữ vào Zalo (${res.imageCount} ảnh)...`
+          : `Đang tự dán chữ vào Facebook (${res.imageCount} ảnh)...`;
     } else if (res.copiedCaption) {
-      message = `Đã mở ${appLabel} kèm ${res.imageCount} ảnh (nội dung sẵn sàng).`;
+      message = `Đã mở ${appLabel} kèm ${res.imageCount} ảnh (bật Tự động nhấn Nhật ký để tự dán chữ).`;
     }
 
     return {

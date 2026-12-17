@@ -5,6 +5,8 @@ import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Alert,
+  AppState,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +16,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import {
+  isAutoPosterAccessibilityEnabledAsync,
+  openAutoPosterAccessibilitySettingsAsync,
+} from '../../modules/social-poster';
 import { ContentEditorCard } from '../components/ContentEditorCard';
 import { FacebookComposerModal } from '../components/FacebookComposerModal';
 import { HistoryModal } from '../components/HistoryModal';
@@ -72,6 +78,7 @@ export function HomeScreen() {
   const [showImageManager, setShowImageManager] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [showFbComposer, setShowFbComposer] = useState(false);
+  const [androidAutoEnabled, setAndroidAutoEnabled] = useState(false);
   const [webViewModal, setWebViewModal] = useState<{
     visible: boolean;
     mode: 'extract' | 'login';
@@ -82,6 +89,12 @@ export function HomeScreen() {
     targetUrl: '',
   });
 
+  const refreshAndroidAccessibilityStatus = useCallback(async () => {
+    if (Platform.OS !== 'android') return;
+    const enabled = await isAutoPosterAccessibilityEnabledAsync();
+    setAndroidAutoEnabled(enabled);
+  }, []);
+
   useEffect(() => {
     void (async () => {
       const [loadedSettings, loadedHistory] = await Promise.all([
@@ -90,7 +103,34 @@ export function HomeScreen() {
       ]);
       setSettings(loadedSettings);
       setHistory(loadedHistory);
+      await refreshAndroidAccessibilityStatus();
     })();
+  }, [refreshAndroidAccessibilityStatus]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void refreshAndroidAccessibilityStatus();
+      }
+    });
+    return () => sub.remove();
+  }, [refreshAndroidAccessibilityStatus]);
+
+  const handleOpenAccessibilitySettings = useCallback(() => {
+    Alert.alert(
+      'Bật tự động nhấn Nhật ký & dán chữ',
+      'Trong màn Trợ năng (Accessibility) vừa mở, tìm mục "FB Reup Tự động đăng Zalo / FB" rồi gạt BẬT 1 lần duy nhất.\n\nTừ lần sau bấm "Đăng lên Zalo" là app tự bấm Nhật ký (Timeline) và tự dán tiêu đề vào khung bài viết luôn.',
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        {
+          text: 'Mở Cài đặt Trợ năng',
+          onPress: () => {
+            void openAutoPosterAccessibilitySettingsAsync();
+          },
+        },
+      ]
+    );
   }, []);
 
   const handleUpdateSettings = useCallback((next: AdvancedSettings) => {
@@ -392,9 +432,47 @@ export function HomeScreen() {
         return;
       }
 
+      // On Android, when posting to Zalo without Accessibility enabled yet, offer a quick 1-time prompt
+      // (while still letting user proceed immediately if they want).
+      if (
+        platform === 'zalo' &&
+        Platform.OS === 'android' &&
+        !androidAutoEnabled
+      ) {
+        const enabledNow = await isAutoPosterAccessibilityEnabledAsync();
+        setAndroidAutoEnabled(enabledNow);
+        if (!enabledNow) {
+          Alert.alert(
+            'Chưa bật tự động nhấn Nhật ký & dán chữ',
+            'Bật Trợ năng (Accessibility) cho "FB Reup Tự động đăng Zalo / FB" để khi bấm Đăng lên Zalo, app tự nhấn Nhật ký (Timeline) và tự dán tiêu đề cho mày.',
+            [
+              {
+                text: 'Mở Zalo luôn',
+                onPress: () => {
+                  void dispatchNativeShare('zalo');
+                },
+              },
+              {
+                text: 'Bật Trợ năng ngay',
+                onPress: () => {
+                  void openAutoPosterAccessibilitySettingsAsync();
+                },
+              },
+            ]
+          );
+          return;
+        }
+      }
+
       await dispatchNativeShare(platform);
     },
-    [caption, images, settings.fbPostMode, dispatchNativeShare]
+    [
+      caption,
+      images,
+      settings.fbPostMode,
+      androidAutoEnabled,
+      dispatchNativeShare,
+    ]
   );
 
   const handleSelectHistoryItem = useCallback(
@@ -506,6 +584,8 @@ export function HomeScreen() {
             onShare={handleShare}
             sharingPlatform={sharingPlatform}
             hasContent={hasContent}
+            androidAutoEnabled={androidAutoEnabled}
+            onOpenAccessibilitySettings={handleOpenAccessibilitySettings}
           />
         </ScrollView>
       </KeyboardAvoidingView>

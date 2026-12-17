@@ -1,8 +1,10 @@
 // src/components/QuickShareCard.tsx
+import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import React from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -15,12 +17,16 @@ interface QuickShareCardProps {
   onShare: (platform: TargetPlatform) => void;
   sharingPlatform: TargetPlatform | null;
   hasContent: boolean;
+  androidAutoEnabled?: boolean;
+  onOpenAccessibilitySettings?: () => void;
 }
 
 export function QuickShareCard({
   onShare,
   sharingPlatform,
   hasContent,
+  androidAutoEnabled = false,
+  onOpenAccessibilitySettings,
 }: QuickShareCardProps) {
   const isBusy = sharingPlatform !== null;
 
@@ -88,6 +94,38 @@ export function QuickShareCard({
       <Text style={styles.footerHint}>
         👉 Tự động mở app, đính kèm ảnh và chữ.
       </Text>
+
+      {Platform.OS === 'android' && onOpenAccessibilitySettings && (
+        <Pressable
+          onPress={onOpenAccessibilitySettings}
+          style={({ pressed }) => [
+            styles.autoPill,
+            androidAutoEnabled && styles.autoPillActive,
+            pressed && styles.pressed,
+          ]}
+        >
+          <Ionicons
+            name={androidAutoEnabled ? 'checkmark-circle' : 'flash-outline'}
+            size={15}
+            color={androidAutoEnabled ? Colors.successGreen : Colors.warning}
+          />
+          <Text
+            style={[
+              styles.autoPillText,
+              androidAutoEnabled && styles.autoPillTextActive,
+            ]}
+          >
+            {androidAutoEnabled
+              ? 'Đã bật tự nhấn Nhật ký (Timeline) & dán tiêu đề'
+              : 'Bật quyền Trợ năng để tự nhấn Nhật ký & dán tiêu đề Zalo'}
+          </Text>
+          <Ionicons
+            name="chevron-forward"
+            size={14}
+            color={Colors.textMuted}
+          />
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -172,5 +210,31 @@ const styles = StyleSheet.create({
   },
   dimmed: {
     opacity: 0.68,
+  },
+  autoPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: Radius.md,
+    backgroundColor: '#231D12',
+    borderWidth: 1,
+    borderColor: '#6E4F1D',
+  },
+  autoPillActive: {
+    backgroundColor: '#0F2920',
+    borderColor: '#1E6B50',
+  },
+  autoPillText: {
+    flex: 1,
+    color: '#FDE68A',
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 16,
+  },
+  autoPillTextActive: {
+    color: '#A7F3D0',
   },
 });

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- modules/social-poster/android/src/main/res/values/strings.xml -->
+<resources>
+  <string name="zalo_auto_poster_service_label">FB Reup Tự động đăng Zalo / FB</string>
+  <string name="zalo_auto_poster_service_description">Tự động nhấn nút Nhật ký (Timeline) và dán tiêu đề bài viết vào khung soạn thảo khi bấm Đăng lên Zalo / Facebook.</string>
+</resources>
