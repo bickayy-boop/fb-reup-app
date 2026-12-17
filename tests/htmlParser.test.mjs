@@ -146,3 +146,60 @@ test('isLoginBlockedHtml detects login wall accurately', () => {
   );
   assert.equal(parsed.blockedByLogin, true);
 });
+
+test('extractFromRelayJson ignores related stories, comments, and avatars', () => {
+  const multiStoryHtml = `
+    <html><body>
+      <script type="application/json" data-sjs>
+        {
+          "require": [[
+            "ScheduledServerJS",
+            "handle",
+            null,
+            [{
+              "comet_sections": {
+                "content": {
+                  "story": {
+                    "message": {"text": "Bài viết chính xác duy nhất"},
+                    "attachments": [{
+                      "styles": {
+                        "attachment": {
+                          "media": {
+                            "photo_image": {"uri": "https://scontent.fhan5-1.fna.fbcdn.net/v/t39.30808-6/main_post_img.jpg", "width": 1080, "height": 1080}
+                          }
+                        }
+                      }
+                    }]
+                  }
+                }
+              },
+              "comments": {
+                "nodes": [{
+                  "__typename": "Comment",
+                  "message": {"text": "Comment rác không được lấy"},
+                  "attachments": [{
+                    "photo_image": {"uri": "https://scontent.fhan5-1.fna.fbcdn.net/v/t39.30808-6/comment_trash.jpg", "width": 800, "height": 800}
+                  }]
+                }]
+              },
+              "related_stories": [{
+                "story": {
+                  "message": {"text": "Bài viết gợi ý bên dưới"},
+                  "attachments": [{
+                    "photo_image": {"uri": "https://scontent.fhan5-1.fna.fbcdn.net/v/t39.30808-6/suggested_trash.jpg", "width": 1080, "height": 1080}
+                  }]
+                }
+              }]
+            }]
+          ]]
+        }
+      </script>
+    </body></html>
+  `;
+
+  const result = extractFromRelayJson(multiStoryHtml);
+  assert.equal(result.caption, 'Bài viết chính xác duy nhất');
+  assert.deepEqual(result.imageUrls, [
+    'https://scontent.fhan5-1.fna.fbcdn.net/v/t39.30808-6/main_post_img.jpg',
+  ]);
+});

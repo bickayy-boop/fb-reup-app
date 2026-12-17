@@ -291,10 +291,35 @@ function mergeExtractionResults(
     incoming.caption.length > current.caption.length
       ? incoming.caption
       : current.caption;
-  const imageUrls = deduplicateImageUrls([
-    ...current.imageUrls,
-    ...incoming.imageUrls,
-  ]);
+
+  // Never blindly concatenate images from different HTML strategies (prevents feed leakage).
+  // Prefer the higher-confidence strategy's image list, or replace empty with non-empty.
+  const rank = (s: ExtractedRawPost['strategyUsed']): number => {
+    switch (s) {
+      case 'custom_api':
+        return 5;
+      case 'webview_dom':
+        return 4;
+      case 'relay_json':
+        return 3;
+      case 'mbasic':
+        return 2;
+      default:
+        return 1;
+    }
+  };
+
+  let imageUrls = current.imageUrls;
+  if (incoming.imageUrls.length > 0) {
+    if (
+      current.imageUrls.length === 0 ||
+      rank(incoming.strategyUsed) > rank(current.strategyUsed) ||
+      (rank(incoming.strategyUsed) === rank(current.strategyUsed) &&
+        incoming.imageUrls.length > current.imageUrls.length)
+    ) {
+      imageUrls = deduplicateImageUrls(incoming.imageUrls);
+    }
+  }
 
   const hasData = caption.length > 0 || imageUrls.length > 0;
   return {
@@ -307,8 +332,8 @@ function mergeExtractionResults(
     imageUrls,
     authorName: current.authorName || incoming.authorName,
     strategyUsed:
-      incoming.caption.length > current.caption.length ||
-      incoming.imageUrls.length > current.imageUrls.length
+      rank(incoming.strategyUsed) >= rank(current.strategyUsed) &&
+      (incoming.caption.length > 0 || incoming.imageUrls.length > 0)
         ? incoming.strategyUsed
         : current.strategyUsed,
     blockedByLogin: hasData

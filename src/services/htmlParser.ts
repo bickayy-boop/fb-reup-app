@@ -61,9 +61,7 @@ export function normalizeFacebookUrl(rawInput: string): string {
     }
   }
 
-  // IMPORTANT: Preserve /share/ URLs intact (do NOT strip params like mibextid on /share/ links
-  // because Facebook sometimes rejects or changes redirect behavior on share links), and only
-  // strip noisy tracking params on standard post/permalink URLs.
+  // Preserve /share/ URLs intact; strip tracking params on standard post/permalink URLs.
   const isShareShortlink = /^\/share\//i.test(parsed.pathname);
   if (!isShareShortlink) {
     for (const key of Array.from(parsed.searchParams.keys())) {
@@ -129,7 +127,6 @@ export function decodeHtmlEntities(input: string): string {
 export function decodeJsonEscapes(input: string): string {
   if (!input) return '';
   try {
-    // Wrap in quotes so JSON.parse decodes \uXXXX surrogate pairs (emojis like 🍀) & \n accurately
     const safe = input.replace(/(?<!\\)"/g, '\\"').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
     return JSON.parse(`"${safe}"`);
   } catch {
@@ -152,7 +149,6 @@ export function cleanCaptionText(raw: string): string {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  // Strip common Facebook title suffixes when falling back to og:title / meta tags
   text = text.replace(/\s*\|\s*Facebook\s*$/i, '').trim();
   return text;
 }
@@ -172,13 +168,19 @@ export function isLikelyContentImageUrl(rawUrl: string): boolean {
     lower.includes('/safe_image.php') ||
     lower.includes('facebook.com/images/') ||
     lower.includes('fb_icon') ||
+    lower.includes('/t39.30808-1/') || // Facebook profile avatars live under t39.30808-1
     lower.includes('p50x50') ||
     lower.includes('p40x40') ||
     lower.includes('p32x32') ||
+    lower.includes('p64x64') ||
+    lower.includes('p100x100') ||
+    lower.includes('p160x160') ||
     lower.includes('s32x32') ||
     lower.includes('s40x40') ||
     lower.includes('s50x50') ||
     lower.includes('s60x60') ||
+    lower.includes('s100x100') ||
+    lower.includes('s160x160') ||
     lower.includes('cp0_dst-jpg_p48x48') ||
     lower.includes('cp0_dst-jpg_p60x60') ||
     lower.includes('cp0_dst-jpg_s60x60') ||
@@ -189,7 +191,6 @@ export function isLikelyContentImageUrl(rawUrl: string): boolean {
     return false;
   }
 
-  // Must be Facebook CDN photo or valid image extension
   const isFbCdn =
     lower.includes('scontent') ||
     lower.includes('fbcdn.net') ||
@@ -213,7 +214,6 @@ export function deduplicateImageUrls(urls: string[]): string[] {
     let key = cleaned;
     try {
       const parsed = new URL(cleaned);
-      // Facebook scontent filenames look like /v/t39.30808-6/468123456_987654_n.jpg
       const fileNameMatch = parsed.pathname.match(/\/([^/]+\.(?:jpg|jpeg|png|webp))$/i);
       if (fileNameMatch) {
         key = fileNameMatch[1].toLowerCase();
@@ -228,7 +228,6 @@ export function deduplicateImageUrls(urls: string[]): string[] {
     if (!existing) {
       byAssetKey.set(key, cleaned);
     } else {
-      // Prefer full-size URLs without downscale hints (s720x720, p240x240, etc.)
       const existingDownscaled = /\/[sp]\d+x\d+\/|dst-jpg_[sp]\d+x\d+/i.test(existing);
       const currentDownscaled = /\/[sp]\d+x\d+\/|dst-jpg_[sp]\d+x\d+/i.test(cleaned);
       if (existingDownscaled && !currentDownscaled) {
@@ -266,19 +265,24 @@ export function isLoginBlockedHtml(html: string, resolvedUrl: string): boolean {
   return hasLoginForm || hasBlockedText;
 }
 
+interface StoryCandidate {
+  caption: string;
+  imageUrls: string[];
+  authorName?: string;
+  priority: number;
+}
+
 /**
- * Extracts caption and multi-photo URLs from embedded Facebook Relay/GraphQL JSON blocks (`data-sjs`).
+ * Extracts caption and multi-photo attachments strictly scoped to the PRIMARY story
+ * embedded in Relay/GraphQL JSON blocks, ignoring feed recommendations, comments, and avatars.
  */
 export function extractFromRelayJson(html: string): {
   caption: string;
   imageUrls: string[];
   authorName?: string;
 } {
-  const captions: string[] = [];
-  const imageUrls: string[] = [];
-  let authorName: string | undefined;
+  const candidates: StoryCandidate[] = [];
 
-  // 1. Parse JSON <script type="application/json"> blocks
   const scriptRegex = /<script[^>]+type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi;
   let match: RegExpExecArray | null;
 
@@ -289,56 +293,184 @@ export function extractFromRelayJson(html: string): {
       !body.includes('message') &&
       !body.includes('photo_image') &&
       !body.includes('viewer_image') &&
-      !body.includes('scontent')
+      !body.includes('attachments') &&
+      !body.includes('currMedia')
     ) {
       continue;
     }
 
     try {
       const parsed = JSON.parse(body);
-      walkRelayNode(parsed, captions, imageUrls, (name) => {
-        if (!authorName && name) authorName = name;
-      });
+      collectStoryCandidates(parsed, candidates, 0);
     } catch {
-      // Fallback regex scan inside malformed script block
-      regexScanRelayFragment(body, captions, imageUrls);
+      // Only regex-scan inside a single story-like script block if JSON.parse failed
+      if (body.includes('comet_sections') || body.includes('story_fbid') || body.includes('attachments')) {
+        const fallback = regexScanSingleScriptBlock(body);
+        if (fallback.caption || fallback.imageUrls.length > 0) {
+          candidates.push(fallback);
+        }
+      }
     }
   }
 
-  // 2. Fallback regex scan over whole HTML for Relay-embedded image & message structures
-  if (captions.length === 0 || imageUrls.length === 0) {
-    regexScanRelayFragment(html, captions, imageUrls);
+  if (candidates.length === 0) {
+    return { caption: '', imageUrls: [] };
   }
 
-  // Pick the primary story caption first (if Comet story message was found), else longest valid caption
-  const cleanedCaptions = captions
-    .map(cleanCaptionText)
-    .filter(
-      (c) =>
-        c.length > 0 &&
-        !/^(xem thêm|see more|đăng nhập|log in|facebook|tạo tài khoản)/i.test(c)
-    );
-  const bestCaption = cleanedCaptions[0] ?? '';
+  // Pick the highest-priority primary story (Comet story with caption + attachments > story with attachments > caption-only)
+  candidates.sort((a, b) => {
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    const scoreA = (a.caption ? 10 : 0) + (a.imageUrls.length > 0 ? 10 : 0) + Math.min(a.caption.length, 500) / 500;
+    const scoreB = (b.caption ? 10 : 0) + (b.imageUrls.length > 0 ? 10 : 0) + Math.min(b.caption.length, 500) / 500;
+    return scoreB - scoreA;
+  });
 
+  const best = candidates[0];
   return {
-    caption: bestCaption,
-    imageUrls: deduplicateImageUrls(imageUrls),
-    authorName,
+    caption: best.caption,
+    imageUrls: deduplicateImageUrls(best.imageUrls),
+    authorName: best.authorName,
   };
 }
 
-function walkRelayNode(
+function collectMediaUrisFromAttachmentNode(node: unknown, out: string[], depth = 0): void {
+  if (!node || depth > 14) return;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectMediaUrisFromAttachmentNode(item, out, depth + 1);
+    }
+    return;
+  }
+  if (typeof node !== 'object') return;
+
+  const obj = node as Record<string, unknown>;
+  const typeName = typeof obj.__typename === 'string' ? obj.__typename : '';
+  if (typeName.toLowerCase().includes('comment')) return;
+
+  // Prefer high-res viewer/photo fields inside an attachment or subattachment media node
+  const preferredFields = ['viewer_image', 'photo_image', 'flexible_height_image', 'large_share_image', 'image'];
+  let foundPreferredOnThisNode = false;
+
+  for (const field of preferredFields) {
+    const media = obj[field] as Record<string, unknown> | undefined;
+    if (media && typeof media === 'object' && typeof media.uri === 'string') {
+      const width = typeof media.width === 'number' ? media.width : 999;
+      const height = typeof media.height === 'number' ? media.height : 999;
+      if (width >= 180 && height >= 180) {
+        out.push(media.uri);
+        foundPreferredOnThisNode = true;
+      }
+    }
+  }
+
+  for (const [key, val] of Object.entries(obj)) {
+    if (
+      key === 'comments' ||
+      key === 'display_comments' ||
+      key === 'feedback' ||
+      key === 'actor' ||
+      key === 'actors' ||
+      key === 'profile_picture' ||
+      key === 'owner'
+    ) {
+      continue;
+    }
+    // If this node already had viewer_image/photo_image, don't re-read lower-res sibling image keys on the same node
+    if (foundPreferredOnThisNode && (key === 'thumbnail' || key === 'preview_image')) {
+      continue;
+    }
+    if (val && typeof val === 'object') {
+      collectMediaUrisFromAttachmentNode(val, out, depth + 1);
+    }
+  }
+}
+
+function extractSingleStoryObject(
+  storyObj: Record<string, unknown>,
+  priority: number
+): StoryCandidate | null {
+  let rawCaption = '';
+  const imageUrls: string[] = [];
+  let authorName: string | undefined;
+
+  // 1. Comet primary message
+  const cs = storyObj.comet_sections as Record<string, unknown> | undefined;
+  if (cs && typeof cs === 'object') {
+    const content = cs.content as Record<string, unknown> | undefined;
+    const innerStory = (content?.story as Record<string, unknown> | undefined) ?? storyObj;
+    const msg = innerStory.message as Record<string, unknown> | undefined;
+    if (msg && typeof msg.text === 'string') {
+      rawCaption = msg.text;
+    }
+    if (Array.isArray(innerStory.attachments)) {
+      collectMediaUrisFromAttachmentNode(innerStory.attachments, imageUrls);
+    }
+    if (innerStory.attached_story && typeof innerStory.attached_story === 'object') {
+      const shared = extractSingleStoryObject(innerStory.attached_story as Record<string, unknown>, priority - 1);
+      if (shared) {
+        if (!rawCaption && shared.caption) rawCaption = shared.caption;
+        imageUrls.push(...shared.imageUrls);
+      }
+    }
+  }
+
+  // 2. Direct story.message & story.attachments
+  if (!rawCaption && storyObj.message && typeof storyObj.message === 'object') {
+    const msgText = (storyObj.message as Record<string, unknown>).text;
+    if (typeof msgText === 'string') {
+      rawCaption = msgText;
+    }
+  }
+
+  if (imageUrls.length === 0 && Array.isArray(storyObj.attachments)) {
+    collectMediaUrisFromAttachmentNode(storyObj.attachments, imageUrls);
+  }
+
+  if (
+    imageUrls.length === 0 &&
+    storyObj.attached_story &&
+    typeof storyObj.attached_story === 'object'
+  ) {
+    const shared = extractSingleStoryObject(storyObj.attached_story as Record<string, unknown>, priority - 1);
+    if (shared) {
+      if (!rawCaption && shared.caption) rawCaption = shared.caption;
+      imageUrls.push(...shared.imageUrls);
+    }
+  }
+
+  if (Array.isArray(storyObj.actors) && storyObj.actors.length > 0) {
+    const firstActor = storyObj.actors[0] as Record<string, unknown> | undefined;
+    if (firstActor && typeof firstActor.name === 'string') {
+      authorName = firstActor.name;
+    }
+  }
+
+  const caption = cleanCaptionText(rawCaption);
+  const deduped = deduplicateImageUrls(imageUrls);
+
+  if (!caption && deduped.length === 0) return null;
+  if (/^(xem thêm|see more|đăng nhập|log in|facebook|tạo tài khoản)/i.test(caption)) {
+    return null;
+  }
+
+  return {
+    caption,
+    imageUrls: deduped,
+    authorName,
+    priority,
+  };
+}
+
+function collectStoryCandidates(
   node: unknown,
-  captions: string[],
-  imageUrls: string[],
-  onAuthor: (name: string) => void,
+  candidates: StoryCandidate[],
   depth = 0
 ): void {
-  if (!node || depth > 28) return;
+  if (!node || depth > 22) return;
 
   if (Array.isArray(node)) {
     for (const item of node) {
-      walkRelayNode(item, captions, imageUrls, onAuthor, depth + 1);
+      collectStoryCandidates(item, candidates, depth + 1);
     }
     return;
   }
@@ -346,63 +478,54 @@ function walkRelayNode(
   if (typeof node !== 'object') return;
   const obj = node as Record<string, unknown>;
 
-  // Extract post caption from comet story message object — skip comment nodes!
   const typeName = typeof obj.__typename === 'string' ? obj.__typename : '';
   const isCommentNode =
     typeName.toLowerCase().includes('comment') ||
     typeof obj.comment_action_links !== 'undefined' ||
-    typeof obj.legacy_fbid === 'string' && typeof obj.body === 'object';
-
-  if (
-    !isCommentNode &&
-    obj.message &&
-    typeof obj.message === 'object' &&
-    typeof (obj.message as Record<string, unknown>).text === 'string'
-  ) {
-    const txt = ((obj.message as Record<string, unknown>).text as string).trim();
-    if (txt.length >= 2) {
-      captions.push(txt);
-    }
-  }
-
-  // Also inspect Comet story comet_sections.content.story.message (the true primary post text)
-  if (
-    obj.comet_sections &&
-    typeof obj.comet_sections === 'object'
-  ) {
-    const cs = obj.comet_sections as Record<string, unknown>;
-    const content = cs.content as Record<string, unknown> | undefined;
-    const story = content?.story as Record<string, unknown> | undefined;
-    const msg = story?.message as Record<string, unknown> | undefined;
-    if (msg && typeof msg.text === 'string' && msg.text.trim().length >= 2) {
-      // Unshift primary post caption so it is prioritized over comments
-      captions.unshift(msg.text.trim());
-    }
-  }
-
-  // Skip descending into comment lists (`comments`, `display_comments`, `top_level_comments`)
-  // so comment text or comment photos never pollute the extracted post.
+    (typeof obj.legacy_fbid === 'string' && typeof obj.body === 'object');
   if (isCommentNode) return;
 
-  // Extract author name if present inside actors[0].name
-  if (Array.isArray(obj.actors) && obj.actors.length > 0) {
-    const firstActor = obj.actors[0] as Record<string, unknown> | undefined;
-    if (firstActor && typeof firstActor.name === 'string') {
-      onAuthor(firstActor.name);
+  // Pattern A: Node with `comet_sections` (Comet primary post viewer)
+  if (obj.comet_sections && typeof obj.comet_sections === 'object') {
+    const extracted = extractSingleStoryObject(obj, 100);
+    if (extracted) {
+      candidates.push(extracted);
+      return;
     }
   }
 
-  // Extract high-resolution media image URIs from known Facebook GraphQL fields
-  const mediaFields = ['photo_image', 'viewer_image', 'flexible_height_image', 'image'];
-  for (const field of mediaFields) {
-    const media = obj[field] as Record<string, unknown> | undefined;
-    if (media && typeof media === 'object' && typeof media.uri === 'string') {
-      const width = typeof media.width === 'number' ? media.width : 999;
-      const height = typeof media.height === 'number' ? media.height : 999;
-      // Ignore small thumbnails/avatars
-      if (width >= 180 && height >= 180) {
-        imageUrls.push(media.uri);
-      }
+  // Pattern B: Direct `story` object with message/attachments
+  if (obj.story && typeof obj.story === 'object' && !Array.isArray(obj.story)) {
+    const extracted = extractSingleStoryObject(obj.story as Record<string, unknown>, 90);
+    if (extracted) {
+      candidates.push(extracted);
+      return;
+    }
+  }
+
+  // Pattern C: Direct Story-shaped node (`__typename === 'Story'` or has both `message` and `attachments`)
+  if (
+    typeName === 'Story' ||
+    (obj.message && typeof obj.message === 'object' && Array.isArray(obj.attachments))
+  ) {
+    const extracted = extractSingleStoryObject(obj, 85);
+    if (extracted) {
+      candidates.push(extracted);
+      return;
+    }
+  }
+
+  // Pattern D: Single-photo viewer node (`currMedia`)
+  if (obj.currMedia && typeof obj.currMedia === 'object') {
+    const mediaImgs: string[] = [];
+    collectMediaUrisFromAttachmentNode(obj.currMedia, mediaImgs);
+    const deduped = deduplicateImageUrls(mediaImgs);
+    if (deduped.length > 0) {
+      candidates.push({
+        caption: '',
+        imageUrls: deduped,
+        priority: 60,
+      });
     }
   }
 
@@ -414,37 +537,42 @@ function walkRelayNode(
       key === 'feedback_context' ||
       key === 'comment_rendering_instance' ||
       key === 'associated_video' ||
-      key === 'related_stories'
+      key === 'related_stories' ||
+      key === 'recommended_stories' ||
+      key === 'more_stories' ||
+      key === 'suggested_stories' ||
+      key === 'feed_units' ||
+      key === 'sub_stories'
     ) {
       continue;
     }
     if (value && typeof value === 'object') {
-      walkRelayNode(value, captions, imageUrls, onAuthor, depth + 1);
+      collectStoryCandidates(value, candidates, depth + 1);
     }
   }
 }
 
-function regexScanRelayFragment(
-  text: string,
-  captions: string[],
-  imageUrls: string[]
-): void {
-  // Match "message":{"text":"..."}
-  const msgRegex = /"message"\s*:\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\]){2,8000})"/g;
-  let m: RegExpExecArray | null;
-  while ((m = msgRegex.exec(text)) !== null) {
-    const decoded = decodeJsonEscapes(m[1]);
-    if (decoded.trim().length >= 2) {
-      captions.push(decoded);
-    }
+function regexScanSingleScriptBlock(text: string): StoryCandidate {
+  let caption = '';
+  const msgRegex = /"message"\s*:\s*\{\s*"text"\s*:\s*"((?:\\.|[^"\\]){2,8000})"/;
+  const msgMatch = msgRegex.exec(text);
+  if (msgMatch) {
+    caption = cleanCaptionText(decodeJsonEscapes(msgMatch[1]));
   }
 
-  // Match "photo_image":{"uri":"https:\/\/scontent..."} or "viewer_image":{"uri":...}
+  const imageUrls: string[] = [];
   const imgRegex =
     /"(?:photo_image|viewer_image|flexible_height_image)"\s*:\s*\{\s*"uri"\s*:\s*"(https?:\\\/\\\/[^"]+)"/g;
+  let m: RegExpExecArray | null;
   while ((m = imgRegex.exec(text)) !== null) {
     imageUrls.push(decodeJsonEscapes(m[1]));
   }
+
+  return {
+    caption,
+    imageUrls: deduplicateImageUrls(imageUrls),
+    priority: 40,
+  };
 }
 
 /**
@@ -489,7 +617,6 @@ export function extractFromOpenGraph(html: string): {
     ...getMetaValues('twitter:image'),
   ];
 
-  // Sometimes og:description contains the post text and og:title contains author name
   const caption = descriptions[0] || titles[0] || '';
   const authorName = titles[0] && descriptions[0] && titles[0] !== descriptions[0] ? titles[0] : undefined;
 
@@ -507,10 +634,14 @@ export function extractFromMbasicHtml(html: string): {
   caption: string;
   imageUrls: string[];
 } {
+  // Scope to main story container when present, avoiding related stories / comments below
+  const storyChunkMatch = html.match(/<div[^>]+id=["']m_story_permalink_view["'][^>]*>([\s\S]*?)(?:<div[^>]+id=["']ufi_|$)/i);
+  const targetHtml = storyChunkMatch ? storyChunkMatch[1] : html;
+
   const paragraphs: string[] = [];
   const pRegex = /<p[^>]*>([\s\S]*?)<\/p>/gi;
   let m: RegExpExecArray | null;
-  while ((m = pRegex.exec(html)) !== null) {
+  while ((m = pRegex.exec(targetHtml)) !== null) {
     const stripped = m[1]
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<[^>]+>/g, '')
@@ -523,7 +654,7 @@ export function extractFromMbasicHtml(html: string): {
 
   const imageUrls: string[] = [];
   const imgRegex = /<img[^>]+src=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
-  while ((m = imgRegex.exec(html)) !== null) {
+  while ((m = imgRegex.exec(targetHtml)) !== null) {
     imageUrls.push(m[1]);
   }
 
@@ -561,7 +692,6 @@ export function parseFacebookHtml(
   const relay = extractFromRelayJson(html);
   const og = extractFromOpenGraph(html);
 
-  // Check whether Relay caption looks truncated or garbage; if OG is clearly better and Relay didn't find full text, prefer the fuller one
   const isTruncatedOg = /\.\.\.$|…$/.test(og.caption);
   let caption = '';
   if (relay.caption && (!og.caption || relay.caption.length >= og.caption.length || isTruncatedOg)) {
@@ -570,8 +700,9 @@ export function parseFacebookHtml(
     caption = og.caption || relay.caption;
   }
 
-  // Merge Relay images first (usually multi-photo high-res), then OG images
-  const mergedImages = deduplicateImageUrls([...relay.imageUrls, ...og.imageUrls]);
+  // Strictly prefer Relay primary-story images when found so we don't leak unrelated/cropped OG images
+  const imageUrls =
+    relay.imageUrls.length > 0 ? relay.imageUrls : og.imageUrls;
 
   const strategyUsed =
     relay.caption || relay.imageUrls.length > 0 ? 'relay_json' : 'opengraph';
@@ -580,9 +711,9 @@ export function parseFacebookHtml(
     sourceUrl,
     resolvedUrl,
     caption,
-    imageUrls: mergedImages,
+    imageUrls,
     authorName: relay.authorName || og.authorName,
     strategyUsed,
-    blockedByLogin: blockedByLogin && !caption && mergedImages.length === 0,
+    blockedByLogin: blockedByLogin && !caption && imageUrls.length === 0,
   };
 }
