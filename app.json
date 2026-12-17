@@ -1,23 +1,56 @@
 {
   "expo": {
-    "name": "fb-reup-app",
+    "name": "FBReup",
     "slug": "fb-reup-app",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09101D",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#09101D"
+    },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.fbreup.oneclickposter",
+      "infoPlist": {
+        "CFBundleDisplayName": "FB → FB / Zalo",
+        "ITSAppUsesNonExemptEncryption": false
+      }
     },
     "android": {
+      "package": "com.fbreup.oneclickposter",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#09101D",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.READ_MEDIA_IMAGES"
+      ]
     },
+    "plugins": [
+      "./plugins/withSocialPoster",
+      "expo-sharing",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Ứng dụng cần quyền truy cập thư viện ảnh để thêm ảnh vào bài viết."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Ứng dụng cần quyền truy cập ảnh để lưu ảnh bài viết.",
+          "savePhotosPermission": "Ứng dụng cần quyền lưu ảnh đã lấy từ Facebook vào thư viện ảnh."
+        }
+      ]
+    ],
     "web": {
       "favicon": "./assets/favicon.png"
     }

@@ -1,0 +1,9 @@
+{
+  "name": "social-poster",
+  "version": "1.0.0",
+  "description": "Native 1-tap multi-image and caption poster for Zalo and Facebook on Android and iOS",
+  "main": "index.ts",
+  "license": "MIT",
+  "author": "fb-reup-app",
+  "homepage": "https://github.com/local/fb-reup-app"
+}

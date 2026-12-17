@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- modules/social-poster/android/src/main/res/xml/social_poster_file_paths.xml -->
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+  <cache-path name="social_poster_cache" path="." />
+  <files-path name="social_poster_files" path="." />
+  <external-cache-path name="social_poster_ext_cache" path="." />
+</paths>

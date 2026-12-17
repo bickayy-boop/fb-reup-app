@@ -1,0 +1,9 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": {
+    "modules": ["SocialPosterModule"]
+  },
+  "android": {
+    "modules": ["expo.modules.socialposter.SocialPosterModule"]
+  }
+}
