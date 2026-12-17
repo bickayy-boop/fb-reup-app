@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { ContentEditorCard } from '../components/ContentEditorCard';
+import { FacebookComposerModal } from '../components/FacebookComposerModal';
 import { HistoryModal } from '../components/HistoryModal';
 import { ImageManagerModal } from '../components/ImageManagerModal';
 import { LinkInputCard } from '../components/LinkInputCard';
@@ -27,7 +28,10 @@ import {
   extractFacebookPostViaHttp,
 } from '../services/facebookExtractor';
 import { normalizeFacebookUrl } from '../services/htmlParser';
-import { sharePostToSocial } from '../services/socialShareService';
+import {
+  buildFinalCaption,
+  sharePostToSocial,
+} from '../services/socialShareService';
 import {
   clearHistory,
   loadAdvancedSettings,
@@ -67,6 +71,7 @@ export function HomeScreen() {
   // Modal states
   const [showImageManager, setShowImageManager] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showFbComposer, setShowFbComposer] = useState(false);
   const [webViewModal, setWebViewModal] = useState<{
     visible: boolean;
     mode: 'extract' | 'login';
@@ -331,16 +336,8 @@ export function HomeScreen() {
     });
   }, []);
 
-  const handleShare = useCallback(
+  const dispatchNativeShare = useCallback(
     async (platform: TargetPlatform) => {
-      if (!caption.trim() && images.length === 0) {
-        setStatus({
-          kind: 'warning',
-          message: 'Hãy lấy nội dung hoặc thêm ảnh trước khi đăng.',
-        });
-        return;
-      }
-
       setSharingPlatform(platform);
       void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
@@ -369,6 +366,33 @@ export function HomeScreen() {
       }
     },
     [caption, images, url, settings]
+  );
+
+  const handleShare = useCallback(
+    async (platform: TargetPlatform) => {
+      if (!caption.trim() && images.length === 0) {
+        setStatus({
+          kind: 'warning',
+          message: 'Hãy lấy nội dung hoặc thêm ảnh trước khi đăng.',
+        });
+        return;
+      }
+
+      // On iOS, default Facebook posting opens the in-app Auto-Composer WebView that
+      // automatically opens "Bạn đang nghĩ gì?", fills caption, and injects all images.
+      if (
+        platform === 'facebook' &&
+        Platform.OS === 'ios' &&
+        settings.fbPostMode === 'in_app_auto'
+      ) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        setShowFbComposer(true);
+        return;
+      }
+
+      await dispatchNativeShare(platform);
+    },
+    [caption, images, settings.fbPostMode, dispatchNativeShare]
   );
 
   const handleSelectHistoryItem = useCallback(
@@ -499,6 +523,16 @@ export function HomeScreen() {
         targetUrl={webViewModal.targetUrl}
         onClose={() => setWebViewModal((prev) => ({ ...prev, visible: false }))}
         onExtracted={handleWebViewExtracted}
+      />
+
+      <FacebookComposerModal
+        visible={showFbComposer}
+        caption={buildFinalCaption(caption, url, settings.includeSourceLink)}
+        images={images}
+        onClose={() => setShowFbComposer(false)}
+        onFallbackToNativeApp={() => {
+          void dispatchNativeShare('facebook');
+        }}
       />
 
       <HistoryModal

@@ -2,6 +2,7 @@
 export type ExtractionMode = 'auto' | 'webview' | 'http';
 export type UserAgentPreset = 'mobile' | 'desktop' | 'crawler' | 'custom';
 export type IosShareStrategy = 'share_sheet' | 'save_and_open';
+export type FbPostMode = 'in_app_auto' | 'native_app';
 export type TargetPlatform = 'facebook' | 'zalo';
 
 export interface LocalMediaItem {
@@ -31,6 +32,7 @@ export interface AdvancedSettings {
   userAgentPreset: UserAgentPreset;
   customUserAgent: string;
   customApiEndpoint: string;
+  fbPostMode: FbPostMode;
   iosShareStrategy: IosShareStrategy;
   autoCopyCaptionOnShare: boolean;
   includeSourceLink: boolean;
@@ -67,7 +69,8 @@ export const DEFAULT_ADVANCED_SETTINGS: AdvancedSettings = {
   userAgentPreset: 'mobile',
   customUserAgent: '',
   customApiEndpoint: '',
-  iosShareStrategy: 'save_and_open',
+  fbPostMode: 'in_app_auto',
+  iosShareStrategy: 'share_sheet',
   autoCopyCaptionOnShare: true,
   includeSourceLink: false,
 };

@@ -14,6 +14,7 @@ import { Colors, Radius, Spacing } from '../theme/colors';
 import {
   AdvancedSettings,
   ExtractionMode,
+  FbPostMode,
   IosShareStrategy,
   UserAgentPreset,
 } from '../types/post';
@@ -36,9 +37,14 @@ const UA_PRESETS: { value: UserAgentPreset; label: string }[] = [
   { value: 'crawler', label: 'Crawler' },
 ];
 
+const FB_POST_MODES: { value: FbPostMode; label: string }[] = [
+  { value: 'in_app_auto', label: 'Tự tạo bài trong app' },
+  { value: 'native_app', label: 'Mở app Facebook' },
+];
+
 const IOS_STRATEGIES: { value: IosShareStrategy; label: string }[] = [
-  { value: 'save_and_open', label: 'Mở thẳng app (1 chạm)' },
-  { value: 'share_sheet', label: 'Bảng chia sẻ iOS' },
+  { value: 'share_sheet', label: 'Gửi ảnh vào Nhật ký' },
+  { value: 'save_and_open', label: 'Lưu ảnh + Mở Zalo' },
 ];
 
 export function AdvancedSettingsPanel({
@@ -123,10 +129,33 @@ export function AdvancedSettingsPanel({
         })}
       </View>
 
-      {/* iOS share mode selector */}
+      {/* Facebook post mode + iOS Zalo share mode */}
       {Platform.OS === 'ios' && (
         <>
-          <Text style={styles.label}>Kiểu chuyển sang app trên iOS</Text>
+          <Text style={styles.label}>Kiểu đăng Facebook trên iOS</Text>
+          <View style={styles.segmentRow}>
+            {FB_POST_MODES.map((opt) => {
+              const active = settings.fbPostMode === opt.value;
+              return (
+                <Pressable
+                  key={opt.value}
+                  onPress={() => update('fbPostMode', opt.value)}
+                  style={[styles.segmentBtn, active && styles.segmentBtnActive]}
+                >
+                  <Text
+                    style={[
+                      styles.segmentText,
+                      active && styles.segmentTextActive,
+                    ]}
+                  >
+                    {opt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.label}>Kiểu đăng Zalo trên iOS</Text>
           <View style={styles.segmentRow}>
             {IOS_STRATEGIES.map((opt) => {
               const active = settings.iosShareStrategy === opt.value;
