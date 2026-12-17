@@ -75,9 +75,9 @@ export async function sharePostToSocial(params: {
     const appLabel = platform === 'zalo' ? 'Zalo' : 'Facebook';
     let message = `Đã chuyển sang ${appLabel} (${res.imageCount} ảnh).`;
     if (res.mode === 'ios_save_open') {
-      message = `Đã lưu ${res.imageCount} ảnh & chép nội dung → Đang mở ${appLabel}.`;
+      message = `Đã lưu ${res.imageCount} ảnh mới nhất vào Thư viện & chép chữ → Mở ${appLabel} dán + chọn ảnh.`;
     } else if (res.mode === 'ios_share_sheet') {
-      message = `Đã mở bảng chia sẻ sang ${appLabel} (${res.imageCount} ảnh + nội dung).`;
+      message = `Chọn biểu tượng ${appLabel} trong bảng chia sẻ (${res.imageCount} ảnh + chữ đã sẵn & đã chép bộ nhớ tạm).`;
     } else if (res.copiedCaption) {
       message = `Đã mở ${appLabel} kèm ${res.imageCount} ảnh (nội dung sẵn sàng).`;
     }

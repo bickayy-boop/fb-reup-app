@@ -78,11 +78,11 @@ function withSocialPosterAndroidName(config) {
     const strings = mod.modResults.resources.string || [];
     const appNameEntry = strings.find((s) => s.$ && s.$.name === 'app_name');
     if (appNameEntry) {
-      appNameEntry._ = 'FB → FB / Zalo';
+      appNameEntry._ = 'FB Reup Zalo';
     } else {
       strings.push({
         $: { name: 'app_name' },
-        _: 'FB → FB / Zalo',
+        _: 'FB Reup Zalo',
       });
     }
     mod.modResults.resources.string = strings;

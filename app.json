@@ -16,7 +16,7 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.fbreup.oneclickposter",
       "infoPlist": {
-        "CFBundleDisplayName": "FB → FB / Zalo",
+        "CFBundleDisplayName": "FB Reup Zalo",
         "ITSAppUsesNonExemptEncryption": false
       }
     },

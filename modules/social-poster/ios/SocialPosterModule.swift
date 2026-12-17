@@ -1,7 +1,10 @@
 // modules/social-poster/ios/SocialPosterModule.swift
 import ExpoModulesCore
+import ImageIO
+import LinkPresentation
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 
 internal struct ShareOptionsRecord: Record {
   @Field var platform: String = "zalo"
@@ -40,30 +43,50 @@ internal struct ShareResultRecord: Record {
   }
 }
 
-private final class CaptionActivityItemSource: NSObject, UIActivityItemSource {
-  private let caption: String
+/// Supplies a real local JPEG file URL (plus UIImage thumbnail metadata) so both Zalo
+/// and Facebook Share Extensions receive valid public.jpeg attachments even when the
+/// source downloaded from Facebook CDN was WebP or had an arbitrary cache path.
+private final class ShareImageItemSource: NSObject, UIActivityItemSource {
+  private let fileUrl: URL
+  private let previewImage: UIImage?
+  private let captionPreview: String
 
-  init(caption: String) {
-    self.caption = caption
+  init(fileUrl: URL, previewImage: UIImage?, captionPreview: String) {
+    self.fileUrl = fileUrl
+    self.previewImage = previewImage
+    self.captionPreview = captionPreview
     super.init()
   }
 
   func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController) -> Any {
-    return caption
+    return previewImage ?? fileUrl
   }
 
   func activityViewController(
     _ activityViewController: UIActivityViewController,
     itemForActivityType activityType: UIActivity.ActivityType?
   ) -> Any? {
-    return caption
+    // Passing a real file:// .jpg URL lets iOS Share Extensions (Zalo, Facebook, Messenger)
+    // load public.jpeg / public.file-url directly without hitting Share Extension 120MB RAM limits.
+    return fileUrl
   }
 
   func activityViewController(
     _ activityViewController: UIActivityViewController,
-    subjectForActivityType activityType: UIActivity.ActivityType?
+    dataTypeIdentifierForActivityType activityType: UIActivity.ActivityType?
   ) -> String {
-    return String(caption.prefix(120))
+    return UTType.jpeg.identifier
+  }
+
+  func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
+    let meta = LPLinkMetadata()
+    if !captionPreview.isEmpty {
+      meta.title = String(captionPreview.prefix(120))
+    }
+    if let previewImage {
+      meta.imageProvider = NSItemProvider(object: previewImage)
+    }
+    return meta
   }
 }
 
@@ -89,17 +112,21 @@ public final class SocialPosterModule: Module {
         copiedCaption = true
       }
 
-      let fileUrls = self.resolveLocalFileUrls(from: options.imageUris)
+      let rawUrls = self.resolveLocalFileUrls(from: options.imageUris)
 
-      if fileUrls.isEmpty && cleanText.isEmpty {
+      if rawUrls.isEmpty && cleanText.isEmpty {
         promise.reject("ERR_EMPTY_CONTENT", "Chưa có nội dung hoặc ảnh để đăng.")
         return
       }
 
+      // Convert every cached/picked image (including WebP / HEIC) to standard JPEG files
+      // so Zalo & Facebook iOS Share Extensions and Photos library always accept them cleanly.
+      let preparedImages = self.prepareJpegFiles(from: rawUrls)
+
       if options.iosStrategy == "save_and_open" {
         self.handleSaveAndOpen(
           platform: options.platform,
-          fileUrls: fileUrls,
+          preparedImages: preparedImages,
           copiedCaption: copiedCaption,
           promise: promise
         )
@@ -108,7 +135,7 @@ public final class SocialPosterModule: Module {
 
       self.presentShareSheet(
         text: cleanText,
-        fileUrls: fileUrls,
+        preparedImages: preparedImages,
         copiedCaption: copiedCaption,
         promise: promise
       )
@@ -130,23 +157,84 @@ public final class SocialPosterModule: Module {
     return urls
   }
 
+  private func loadDecodedImage(at url: URL) -> UIImage? {
+    if let img = UIImage(contentsOfFile: url.path) {
+      return img
+    }
+    // Fallback via ImageIO (handles WebP / HEIC / AVIF formats that UIImage(contentsOfFile:) may skip)
+    guard let data = try? Data(contentsOf: url),
+          let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+      return nil
+    }
+    return UIImage(cgImage: cgImage)
+  }
+
+  private func prepareJpegFiles(from rawUrls: [URL]) -> [(url: URL, image: UIImage?)] {
+    let fm = FileManager.default
+    let stagingDir = fm.temporaryDirectory.appendingPathComponent("social_poster_staged", isDirectory: true)
+    try? fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+
+    // Remove older staged files from previous share runs
+    if let existing = try? fm.contentsOfDirectory(at: stagingDir, includingPropertiesForKeys: nil) {
+      for old in existing {
+        try? fm.removeItem(at: old)
+      }
+    }
+
+    var results: [(url: URL, image: UIImage?)] = []
+    let stamp = Int(Date().timeIntervalSince1970)
+
+    for (idx, sourceUrl) in rawUrls.enumerated() {
+      let decoded = loadDecodedImage(at: sourceUrl)
+      let destUrl = stagingDir.appendingPathComponent("post_\(stamp)_\(idx).jpg")
+
+      if let image = decoded, let jpegData = image.jpegData(compressionQuality: 0.92) {
+        do {
+          try jpegData.write(to: destUrl, options: .atomic)
+          results.append((url: destUrl, image: image))
+          continue
+        } catch {
+          // Fall through to raw copy
+        }
+      }
+
+      // If conversion failed, copy the original file directly
+      do {
+        let fallbackUrl = stagingDir.appendingPathComponent("post_\(stamp)_\(idx).\(sourceUrl.pathExtension.isEmpty ? "jpg" : sourceUrl.pathExtension)")
+        try fm.copyItem(at: sourceUrl, to: fallbackUrl)
+        results.append((url: fallbackUrl, image: decoded))
+      } catch {
+        results.append((url: sourceUrl, image: decoded))
+      }
+    }
+
+    return results
+  }
+
   private func presentShareSheet(
     text: String,
-    fileUrls: [URL],
+    preparedImages: [(url: URL, image: UIImage?)],
     copiedCaption: Bool,
     promise: Promise
   ) {
+    // IMPORTANT for Zalo & Facebook Share Extensions on iOS:
+    // Pass plain NSString first (Zalo's Share Extension checks NSExtensionItem attachments
+    // for kUTTypePlainText / String directly; wrapping text in a custom UIActivityItemSource
+    // causes Zalo to drop the caption). Follow with JPEG file-backed ShareImageItemSources.
     var items: [Any] = []
     if !text.isEmpty {
-      items.append(CaptionActivityItemSource(caption: text))
+      items.append(text as NSString)
     }
 
-    for url in fileUrls {
-      if let image = UIImage(contentsOfFile: url.path) {
-        items.append(image)
-      } else {
-        items.append(url)
-      }
+    for entry in preparedImages {
+      items.append(
+        ShareImageItemSource(
+          fileUrl: entry.url,
+          previewImage: entry.image,
+          captionPreview: text
+        )
+      )
     }
 
     guard let controller = appContext?.utilities?.currentViewController() else {
@@ -154,7 +242,7 @@ public final class SocialPosterModule: Module {
       return
     }
 
-    let imageCount = fileUrls.count
+    let imageCount = preparedImages.count
     let activityVC = UIActivityViewController(activityItems: items, applicationActivities: nil)
     activityVC.completionWithItemsHandler = { activityType, completed, _, error in
       if let error {
@@ -229,12 +317,12 @@ public final class SocialPosterModule: Module {
 
   private func handleSaveAndOpen(
     platform: String,
-    fileUrls: [URL],
+    preparedImages: [(url: URL, image: UIImage?)],
     copiedCaption: Bool,
     promise: Promise
   ) {
-    let imageCount = fileUrls.count
-    if fileUrls.isEmpty {
+    let imageCount = preparedImages.count
+    if preparedImages.isEmpty {
       self.openTargetSocialApp(
         platform: platform,
         imageCount: 0,
@@ -251,8 +339,8 @@ public final class SocialPosterModule: Module {
       }
 
       PHPhotoLibrary.shared().performChanges({
-        for fileUrl in fileUrls {
-          _ = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: fileUrl)
+        for entry in preparedImages {
+          _ = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: entry.url)
         }
       }) { success, error in
         if let error, !success {

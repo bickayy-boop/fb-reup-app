@@ -306,7 +306,7 @@ export async function downloadImagesToCache(
   const headers: Record<string, string> = {
     'User-Agent': ua,
     Referer: 'https://www.facebook.com/',
-    Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    Accept: 'image/jpeg,image/png,image/*;q=0.8',
   };
   if (settings.cookie.trim().length > 0) {
     headers.Cookie = settings.cookie.trim();
